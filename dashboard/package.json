@@ -1,0 +1,1 @@
+{"name":"signage-dashboard","private":true,"type":"module","scripts":{"dev":"vite","build":"vite build"},"dependencies":{"@noble/hashes":"2.0.1","vue":"3.5.25"},"devDependencies":{"@vitejs/plugin-vue":"6.0.2","typescript":"5.9.3","vite":"7.2.7"}}

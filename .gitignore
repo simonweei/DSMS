@@ -1,0 +1,7 @@
+server/data/
+server/*.exe
+dashboard/node_modules/
+dashboard/dist/
+players/android/.gradle/
+players/android/**/build/
+players/android/local.properties
