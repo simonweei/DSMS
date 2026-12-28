@@ -104,6 +104,7 @@ func (s service) routes() http.Handler {
 	mux.HandleFunc("PUT /api/v1/devices/{id}/display", s.updateDeviceDisplay)
 	mux.HandleFunc("POST /api/v1/assets", s.upload)
 	mux.HandleFunc("GET /api/v1/assets", s.listAssets)
+	mux.HandleFunc("GET /api/v1/assets/{digest}/thumbnail", s.assetThumbnail)
 	mux.HandleFunc("DELETE /api/v1/assets/{digest}", s.removeAsset)
 	mux.HandleFunc("GET /api/v1/programs", s.listDrafts)
 	mux.HandleFunc("POST /api/v1/programs", s.createDraft)

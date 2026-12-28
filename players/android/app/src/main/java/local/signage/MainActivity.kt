@@ -1,7 +1,6 @@
 package local.signage
 
 import android.app.Activity
-import android.app.AlertDialog
 import android.graphics.Color
 import android.graphics.Canvas
 import android.net.Uri
@@ -9,16 +8,12 @@ import android.os.Bundle
 import android.os.Build
 import android.os.SystemClock
 import org.json.JSONObject
-import android.text.InputType
 import android.view.Gravity
 import android.view.View
+import android.view.WindowInsets
 import android.view.WindowManager
-import android.widget.Button
-import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageView
-import android.widget.LinearLayout
-import android.widget.TextView
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
@@ -49,8 +44,7 @@ class MainActivity : Activity() {
     private var rejectedRevision: Long? = null
     private lateinit var view: PlayerView
     private lateinit var image: ImageView
-    private lateinit var fallback: TextView
-    private lateinit var status: TextView
+    private lateinit var controls: PlayerControls
     private lateinit var player: ExoPlayer
     private lateinit var displayFrame: FrameLayout
     private var displayRotation = 0
@@ -101,28 +95,27 @@ class MainActivity : Activity() {
             player = this@MainActivity.player
             useController = false
         }
-        fallback = TextView(this).apply {
-            gravity = Gravity.CENTER
-            setTextColor(Color.WHITE)
-            textSize = 24f
-        }
-        status = TextView(this).apply {
-            setPadding(16, 12, 16, 12)
-            setBackgroundColor(0xBB111111.toInt())
-            setTextColor(Color.WHITE)
-        }
-        val settings = Button(this).apply {
-            text = "设置"
-            setOnClickListener { editConnection() }
+        controls = PlayerControls(this) { editConnection() }
+        if (Build.VERSION.SDK_INT >= 35) {
+            // Only inset controls. The video and image still occupy the entire display.
+            controls.setOnApplyWindowInsetsListener { overlay, insets ->
+                val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+                with(bars) {
+                    when (displayRotation) {
+                        90 -> overlay.setPadding(top, right, bottom, left)
+                        180 -> overlay.setPadding(right, bottom, left, top)
+                        270 -> overlay.setPadding(bottom, left, top, right)
+                        else -> overlay.setPadding(left, top, right, bottom)
+                    }
+                }
+                insets
+            }
         }
         frame.addView(view, FrameLayout.LayoutParams(-1, -1))
         frame.addView(image, FrameLayout.LayoutParams(-1, -1))
-        frame.addView(fallback, FrameLayout.LayoutParams(-1, -1))
-        frame.addView(status, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.START))
-        frame.addView(settings, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.END))
+        frame.addView(controls, FrameLayout.LayoutParams(-1, -1))
         viewport.addView(frame, FrameLayout.LayoutParams(-1, -1, Gravity.CENTER))
         setContentView(viewport)
-        showFallback("等待节目")
         frame.post(object : Runnable {
             override fun run() {
                 if (isDestroyed) return
@@ -135,50 +128,45 @@ class MainActivity : Activity() {
         val deviceId = prefs.getLong("deviceId", 0)
         if (url.isBlank() || token.isBlank() || deviceId < 1) {
             if (deviceId < 1) prefs.edit().remove("token").apply()
+            showFallback("等待配对", help = "打开设置，输入服务地址和一次性配对码")
+            controls.status.text = "设备未连接"
             editConnection()
         } else start(URI(url), token, deviceId)
     }
 
     private fun editConnection() {
-        val fields = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(32, 0, 32, 0) }
-        val url = EditText(this).apply {
-            hint = "http://10.0.2.2:8080"
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
-            setText(prefs.getString("url", ""))
-        }
-        val token = EditText(this).apply {
-            hint = "一次性配对码"
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
-        }
-        fields.addView(url)
-        fields.addView(token)
-        val dialog = AlertDialog.Builder(this).setTitle("连接标牌服务").setView(fields)
-            .setNegativeButton("取消", null).setPositiveButton("连接", null).create()
-        dialog.setOnShowListener {
-            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+        val dialog = PairingDialog(this, prefs.getString("url", "").orEmpty())
+        with(dialog) {
+            connect.setOnClickListener {
                 val address = runCatching { URI(url.text.toString().trim()) }.getOrNull()
-                val credential = token.text.toString().trim()
+                val credential = code.text.toString().trim()
                 if (address == null || address.scheme !in setOf("http", "https") ||
                     address.host == null || address.userInfo != null || address.query != null ||
                     address.fragment != null || address.path !in setOf("", "/")) {
-                    url.error = "请输入服务地址与端口"
+                    url.requestFocus()
+                    url.error = "请输入完整的服务地址与端口"
                     return@setOnClickListener
                 }
                 if (!credential.matches(Regex("[0-9a-fA-F]{16}"))) {
-                    token.error = "请输入 16 位一次性配对码"
+                    code.requestFocus()
+                    code.error = "请输入 16 位一次性配对码"
                     return@setOnClickListener
                 }
-                val button = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
-                button.isEnabled = false
+                connect.isEnabled = false
+                connect.text = "连接中…"
                 worker.execute {
                     val result = runCatching { pair(address, credential) }
                     runOnUiThread {
                         if (isDestroyed || !dialog.isShowing) return@runOnUiThread
-                        button.isEnabled = true
+                        connect.isEnabled = true
+                        connect.text = "连接"
                         result.onSuccess { (id, key) ->
                             saveConnection(address, key, id)
                             dialog.dismiss()
-                        }.onFailure { token.error = "配对失败，请检查地址和配对码" }
+                        }.onFailure {
+                            code.requestFocus()
+                            code.error = "配对失败，请检查地址和配对码"
+                        }
                     }
                 }
             }
@@ -216,6 +204,7 @@ class MainActivity : Activity() {
         displayRotation = angle
         displayFrame.rotation = angle.toFloat()
         displayFrame.requestLayout()
+        controls.requestApplyInsets()
         prefs.edit().putInt("rotation", angle).apply()
     }
 
@@ -224,7 +213,8 @@ class MainActivity : Activity() {
         val session = ++generation
         rejectedRevision = null
         finishedRevision = null
-        showFallback("正在连接")
+        controls.status.text = "正在连接"
+        showFallback("等待节目")
         val store = ProgramStore(filesDir, address, token, deviceId)
         activeStore = store
         endHistory("interrupted", "player_restart")
@@ -280,14 +270,14 @@ class MainActivity : Activity() {
                         polling?.cancel(false)
                         prefs.edit().remove("token").remove("deviceId").apply()
                         applyDisplayRotation(0)
-                        showFallback("凭据已失效，请重新配对")
-                        status.text = "设备未连接"
+                        showFallback("凭据已失效", help = "请打开设置，使用新的配对码重新连接")
+                        controls.status.text = "设备未连接"
                     }
                 }
                 return@scheduleWithFixedDelay
             } catch (_: Exception) {
                 failure = if (store.transfer.revision > (cached?.revision ?: 0)) "download_failed" else "sync_failed"
-                "连接异常，使用有效缓存"
+                if (cached?.valid() == true) "连接异常，使用有效缓存" else "连接异常，正在重试"
             }
             sendStatus()
             if (generation == session) runCatching {
@@ -303,7 +293,7 @@ class MainActivity : Activity() {
                 if (generation != session) return@runOnUiThread
                 if (program?.valid() == true) render(store, program)
                 else if (playing != null) showFallback("节目已到期")
-                status.text = if (playing == null) state else "$state · 版本 ${playing?.revision} · ${itemIndex + 1}/${playing?.items?.size}"
+                controls.status.text = if (playing == null) state else "$state · 版本 ${playing?.revision} · ${itemIndex + 1}/${playing?.items?.size}"
             }
         }, 0, 5, TimeUnit.SECONDS)
     }
@@ -322,7 +312,7 @@ class MainActivity : Activity() {
         val uri = Uri.fromFile(store.media(item))
         playing = program
         playback = PlaybackStatus(program.revision, "rendering")
-        fallback.visibility = View.GONE
+        controls.showMedia()
         if (!item.video) {
             player.stop()
             view.visibility = View.GONE
@@ -384,7 +374,7 @@ class MainActivity : Activity() {
             .onFailure { historyIssue = "history_storage_failed" }
     }
 
-    private fun showFallback(message: String, failedRevision: Long? = null) {
+    private fun showFallback(message: String, failedRevision: Long? = null, help: String = "新节目下发后将自动播放") {
         frameSequence++
         if (playing != null) endHistory("interrupted", if (failedRevision != null) "render_failed"
             else if (playing?.valid() == false) "expired" else "player_reset")
@@ -395,8 +385,7 @@ class MainActivity : Activity() {
         image.setImageDrawable(null)
         image.visibility = View.GONE
         view.visibility = View.GONE
-        fallback.text = message
-        fallback.visibility = View.VISIBLE
+        controls.showMessage(message, if (failedRevision == null) help else "请在管理端检查素材并重新发布节目")
     }
 
     override fun onStart() {

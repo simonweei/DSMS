@@ -1,5 +1,10 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import BrandMark from './BrandMark.vue'
+import Icon from './Icon.vue'
+import LoginScreen from './LoginScreen.vue'
+import MediaThumb from './MediaThumb.vue'
+import EmptyState from './EmptyState.vue'
 import ListToolbar from './ListToolbar.vue'
 import SelectionCheckbox from './SelectionCheckbox.vue'
 import { useList } from './list-state'
@@ -121,8 +126,8 @@ const checkingSession = ref(true)
 const authBusy = ref(false)
 const authError = ref('')
 const navigation = [
-  {key:'devices',label:'终端管理',icon:'▣'}, {key:'assets',label:'素材管理',icon:'▧'},
-  {key:'compose',label:'发布管理',icon:'▷'}, {key:'users',label:'用户与权限',icon:'◎'},
+  {key:'devices',label:'终端管理'}, {key:'assets',label:'素材管理'},
+  {key:'compose',label:'发布管理'}, {key:'users',label:'用户与权限'},
 ] as const
 type Tab = typeof navigation[number]['key']
 const activeTab = ref<Tab>('compose')
@@ -131,12 +136,28 @@ const visibleNavigation = computed(() => navigation.filter(tab =>
 const pageTitle = computed(() => navigation.find(tab => tab.key === activeTab.value)?.label)
 const selectedDevice = computed(() => devices.value.find(item => item.id === monitorDevice.value))
 const showDevice = ref(false)
-const showPairing = ref(false)
+const collapsed = ref(false)
+const assetGrid = ref(true)
+const pairDialog = ref<HTMLDialogElement>()
+const copyState = ref<'done' | 'manual'>()
+function openPairing() {
+  error.value = ''
+  deviceName.value = ''
+  pairDialog.value?.showModal()
+}
+async function copyPairing() {
+  if (!pairing.value) return
+  try {
+    await navigator.clipboard.writeText(pairing.value.code)
+    copyState.value = 'done'
+  } catch { copyState.value = 'manual' }
+}
 function navigate(tab: Tab) {
   if (tab === 'compose' && activeTab.value === 'compose' && (draft.value || creatingDraft.value)) {
     backToPrograms()
     return
   }
+  if (tab === 'devices' && activeTab.value === 'devices' && showDevice.value) closeDevice()
   activeTab.value = tab
   if (tab === 'devices' || tab === 'compose') void loadDevices()
   if (tab === 'compose') {
@@ -174,6 +195,12 @@ const deviceFilters = [
   { value: '', label: '全部状态' }, { value: '在线', label: '在线' }, { value: '离线', label: '离线' },
   { value: '等待配对', label: '等待配对' }, { value: '配对码过期', label: '配对码过期' }, { value: '已吊销', label: '已吊销' },
 ]
+const deviceStats = computed(() => [
+  { title: '全部终端', filter: '', icon: 'devices', count: devices.value.length },
+  { title: '在线终端', filter: '在线', icon: 'online', count: devices.value.filter(online).length },
+  { title: '离线终端', filter: '离线', icon: 'offline', count: devices.value.filter(item => deviceStatus(item) === '离线').length },
+  { title: '等待配对', filter: '等待配对', icon: 'pair', count: devices.value.filter(item => item.state === 'pending').length },
+] as const)
 const deviceList = useList(() => devices.value, item => item.id,
   (item, query, filter) => (!filter || deviceStatus(item) === filter) &&
     searchIncludes(query, item.name, item.platform, platformName(item), String(item.id), item.program_name),
@@ -227,7 +254,8 @@ async function createPairing() {
   await run(async () => {
     pairing.value = await request('devices/pairing', JSON.stringify({ name }), 'application/json')
     deviceName.value = ''
-    showPairing.value = false
+    pairDialog.value?.close()
+    copyState.value = undefined
     await loadDevices()
     if (pairing.value) viewDevice(pairing.value.id)
   })
@@ -651,8 +679,14 @@ const reasons: Record<string,string> = {
   download_failed: '素材下载或校验失败', sync_failed: '查询节目失败',
   history_rejected: '服务端拒收部分播出记录', history_storage_failed: '本地记录写入失败',
 }
-const mib = (bytes: number) => (bytes / 1048576).toFixed(1) + ' MiB'
-const localTime = (time: number) => new Date(time).toLocaleString()
+function fileSize(bytes: number) {
+  if (bytes < 1024) return bytes + ' B'
+  if (bytes < 1048576) return (bytes / 1024).toFixed(1) + ' KiB'
+  return (bytes / 1048576).toFixed(1) + ' MiB'
+}
+const localTime = (time: number) => new Date(time).toLocaleString('zh-CN', {
+  year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false,
+}).replaceAll('/', '-')
 const terminalError = ref(false)
 const states: Record<string,string> = {
   unreported: '暂无终端回报', idle: '保底画面', rendering: '正在准备画面',
@@ -704,7 +738,9 @@ watch(account, () => {
   showUpload.value = false
   resetDraft()
   showDevice.value = false
-  showPairing.value = false
+  pairDialog.value?.close()
+  copyState.value = undefined
+  error.value = ''
   deviceList.reset()
   assetList.reset()
   programList.reset()
@@ -847,342 +883,407 @@ const publishHint = computed(() => {
   if (!Number.isFinite(hours.value) || hours.value < 1 || hours.value > 168) return '有效期须为 1 到 168 小时。'
   return ''
 })
+
+const insideProgram = computed(() => activeTab.value === 'compose' && (draft.value || creatingDraft.value))
+const insideDevice = computed(() => activeTab.value === 'devices' && showDevice.value)
+const pageHeading = computed(() => insideProgram.value ? draftName.value || '新建节目'
+  : insideDevice.value ? selectedDevice.value?.name || '终端详情' : pageTitle.value)
+const pageDescriptions = {
+  devices: '查看屏幕连接状态，管理终端配对与播放设置。',
+  assets: '集中管理节目使用的图片和视频。',
+  compose: '编排播放顺序，管理节目草稿与发布。',
+  users: '管理后台账号，设置用户角色与访问权限。',
+}
+watch([activeTab, insideProgram, insideDevice], () => window.scrollTo(0, 0), { flush: 'post' })
 </script>
 
 <template>
-  <main v-if="checkingSession || !account" class="admin-theme login-screen">
-    <div class="login-intro">
-      <div class="brand"><span class="brand-mark" aria-hidden="true">▣</span> 公共数字标牌</div>
-      <h1>节目管理工作台</h1>
-      <p>集中管理素材、编排节目，并查看终端的实际播出状态。</p>
-    </div>
-    <form class="panel login-card" @submit.prevent="signIn">
-      <h2>登录管理后台</h2>
-      <p v-if="checkingSession" role="status">正在检查登录状态…</p>
-      <template v-else>
-        <label>用户名<input v-model="username" autocomplete="username" maxlength="128" required></label>
-        <label>密码<input v-model="password" type="password" autocomplete="current-password" minlength="6" maxlength="256" required></label>
-        <button class="primary" type="submit" :disabled="authBusy">登录</button>
-        <p v-if="authError" role="alert">{{ authError }}</p>
-      </template>
-      <a href="?view=player">打开浏览器播放器</a>
-    </form>
-  </main>
-  <div v-else class="admin-theme workspace">
+  <LoginScreen v-if="checkingSession || !account" v-model:username="username" v-model:password="password"
+    :checking="checkingSession" :busy="authBusy" :error="authError" @login="signIn" />
+  <div v-else class="admin-theme workspace" :class="{ collapsed }">
     <aside class="sidebar">
-      <div class="brand"><span class="brand-mark" aria-hidden="true">▣</span> 公共数字标牌</div>
+      <div class="brand"><BrandMark /><span>公共数字标牌<small>DIGITAL SIGNAGE</small></span></div>
       <nav aria-label="后台导航">
-        <button v-for="tab in visibleNavigation" :key="tab.key" :aria-current="activeTab === tab.key ? 'page' : undefined"
-          @click="navigate(tab.key)"><span class="nav-icon" aria-hidden="true">{{ tab.icon }}</span>{{ tab.label }}</button>
+        <small>运营管理</small>
+        <template v-for="tab in visibleNavigation" :key="tab.key">
+          <small v-if="tab.key === 'users'">系统设置</small>
+          <button :title="tab.label" :aria-label="tab.label" :aria-current="activeTab === tab.key ? 'page' : undefined"
+            :disabled="busy" @click="navigate(tab.key)"><Icon :name="tab.key" /><span>{{ tab.label }}</span></button>
+        </template>
       </nav>
-      <div class="account">
-        <div class="account-identity">
-          <strong>{{ account }}</strong>
-          <small v-if="role">{{ roleNames[role] }}</small>
-        </div>
-        <button :disabled="busy" @click="signOut">退出</button>
-      </div>
+      <a class="open-player" href="?view=player" target="_blank" rel="noopener" title="打开浏览器播放器" aria-label="打开浏览器播放器">
+        <Icon name="player" /><span>浏览器播放器</span><Icon name="external" />
+      </a>
     </aside>
-    <main class="content">
+    <div class="workspace-main">
       <header class="topbar">
-        <h1>{{ pageTitle }}</h1>
+        <div class="breadcrumbs">
+          <button class="icon-button" :aria-label="collapsed ? '展开侧栏' : '收起侧栏'" :aria-expanded="!collapsed" @click="collapsed = !collapsed"><Icon name="sidebar" /></button>
+          <span>工作台</span><Icon name="next" />
+          <button v-if="insideDevice || insideProgram" class="link-button" :disabled="busy" @click="navigate(activeTab)">{{ pageTitle }}</button>
+          <span v-else>{{ pageTitle }}</span>
+          <template v-if="insideDevice || insideProgram">
+            <Icon name="next" /><span>{{ insideDevice ? '终端详情' : draft ? '节目详情' : '新建节目' }}</span>
+          </template>
+        </div>
+        <div class="mobile-brand"><BrandMark />公共数字标牌</div>
+        <div class="account">
+          <a class="mobile-player" href="?view=player" target="_blank" rel="noopener" aria-label="打开浏览器播放器"><Icon name="player" /></a>
+          <span class="user-initial" aria-hidden="true">{{ Array.from(account)[0]?.toUpperCase() }}</span>
+          <div class="account-identity">
+            <strong :title="account">{{ account }}</strong>
+            <small v-if="role">{{ roleNames[role] }}</small>
+          </div>
+          <button class="icon-button" title="退出登录" aria-label="退出登录" :disabled="busy" @click="signOut"><Icon name="exit" /></button>
+        </div>
       </header>
-      <section v-if="activeTab === 'assets'" class="panel" aria-labelledby="asset-list-title">
-        <div class="section-heading assets-heading">
-          <h2 id="asset-list-title">素材库</h2>
-          <div class="asset-actions">
-            <button :disabled="assetCatalogBusy || busy" @click="loadAssetCatalog()">刷新素材</button>
-            <button v-if="canEdit" class="primary" :disabled="busy" aria-haspopup="dialog" @click="openUpload">＋ 上传素材</button>
-          </div>
-        </div>
-        <dialog v-if="canEdit" ref="uploadDialog" class="form-dialog" aria-labelledby="upload-title"
-          @close="closeUpload" @cancel="busy && $event.preventDefault()">
-          <h2 id="upload-title">上传素材</h2>
-          <form @submit.prevent="upload">
-            <label>选择文件
-              <input type="file" accept="image/jpeg,image/png,video/mp4" @change="choose" :disabled="busy" aria-describedby="asset-upload-limits">
-            </label>
-            <p id="asset-upload-limits" class="muted">JPEG / PNG 最多 32 MiB，MP4 最多 1 GiB</p>
-            <p v-if="error" role="alert">{{ error }}</p>
-            <p v-if="busy" role="status">正在上传…</p>
-            <div class="form-actions">
-              <button type="button" :disabled="busy" @click="uploadDialog?.close()">取消</button>
-              <button class="primary" type="submit" :disabled="busy || !file">上传</button>
+      <main class="content">
+        <header class="page-heading section-heading">
+          <div>
+            <button v-if="insideDevice || insideProgram" class="link-button back-button" :disabled="busy" @click="navigate(activeTab)">
+              <Icon name="back" />返回{{ insideDevice ? '终端' : '节目' }}列表
+            </button>
+            <h1>{{ pageHeading }}</h1>
+            <p v-if="!insideDevice && !insideProgram">{{ pageDescriptions[activeTab] }}</p>
+            <div v-if="insideDevice && selectedDevice" class="terminal-meta">
+              <span class="muted">#{{ selectedDevice.id }} · {{ platformName(selectedDevice) }}</span>
+              <span class="status-chip" :class="{ 'is-positive': online(selectedDevice), 'is-warning': selectedDevice.state === 'pending' || selectedDevice.state === 'expired' }">{{ deviceStatus(selectedDevice) }}</span>
             </div>
-          </form>
-        </dialog>
-        <p v-if="uploaded" class="notice" role="status">已上传 {{ uploaded }}</p>
-        <p v-if="assetSearchActive ? assetResultsError : libraryError" role="alert">{{ assetSearchActive ? assetResultsError : libraryError }}</p>
-        <ListToolbar v-model:query="assetList.query" v-model:filter="assetList.filter" search-label="搜索素材名称或摘要"
-          filter-label="筛选素材类型" :options="assetFilters" :count="assetList.rows.length" :selected="assetList.selected.length"
-          :busy="busy" :feedback="batchFeedback.assets" @clear="assetList.clear">
-          <button class="danger" :disabled="busy" @click="removeAssets(assetList.selected)">批量移除</button>
-        </ListToolbar>
-        <div class="data-table list-table">
-          <table aria-label="素材库">
-            <thead><tr>
-              <th v-if="canEdit" scope="col" class="select-cell">
-                <SelectionCheckbox label="全选当前素材" :checked="assetList.all" :mixed="!assetList.all && assetList.selected.length > 0"
-                  :disabled="busy || !assetList.eligible.length" @change="assetList.toggleAll" />
-              </th>
-              <th scope="col">素材名称</th><th scope="col">类型</th><th scope="col">大小</th><th scope="col">上传时间</th><th v-if="canEdit" scope="col">操作</th>
-            </tr></thead>
-            <tbody>
-              <tr v-for="item in assetList.rows" :key="item.digest">
-                <td v-if="canEdit" class="select-cell"><SelectionCheckbox :label="'选择素材：' + assetName(item)"
-                  :checked="assetList.checked.has(item.digest)" :disabled="busy" @change="assetList.toggle(item.digest, $event)" /></td>
-                <th scope="row">{{ assetName(item) }}</th>
-                <td>{{ item.mime === 'video/mp4' ? '视频' : '图片' }}</td>
-                <td>{{ mib(item.bytes) }}</td>
-                <td>{{ item.uploaded_at ? localTime(item.uploaded_at) : '—' }}</td>
-                <td v-if="canEdit"><button class="danger" :disabled="busy" :aria-label="'移除素材：' + assetName(item)"
-                  @click="removeAssets([item])">移除</button></td>
-              </tr>
-              <tr v-if="!assetList.rows.length"><td class="empty-state" :colspan="canEdit ? 6 : 4">{{ assetCatalogBusy ? '正在加载素材…' : assetSearchActive ? '没有符合条件的素材' : '暂无素材' }}</td></tr>
-            </tbody>
-          </table>
-        </div>
-        <button v-if="assetCatalogNext" class="load-more" :disabled="assetCatalogBusy || busy" @click="loadAssetCatalog(true)">加载更多</button>
-      </section>
-      <div v-else-if="activeTab === 'compose'" class="compose-layout">
-        <section v-if="!draft && !creatingDraft" class="panel program-catalog" aria-labelledby="compose-library-title">
-          <div class="section-heading">
-            <h2 id="compose-library-title">节目列表</h2>
-            <button v-if="canEdit" class="primary" :disabled="busy" @click="newDraft">＋ 新建节目</button>
           </div>
-          <p v-if="draftListError" role="alert">{{ draftListError }}</p>
-          <ListToolbar v-model:query="programList.query" v-model:filter="programList.filter" search-label="搜索节目名称"
-            filter-label="筛选节目" :options="programFilters" :count="programList.rows.length" :selected="programList.selected.length"
-            :busy="busy" :feedback="batchFeedback.compose" @clear="programList.clear">
-            <label class="batch-hours">有效期（小时）<input v-model.number="batchHours" type="number" min="1" max="168" :disabled="busy"></label>
-            <button class="primary" :disabled="busy || !Number.isFinite(batchHours) || batchHours < 1 || batchHours > 168" @click="batchPublish">批量发布</button>
+          <div v-if="activeTab === 'assets'" class="actions">
+            <button :disabled="assetCatalogBusy || busy" title="刷新素材" aria-label="刷新素材" @click="loadAssetCatalog()"><Icon name="refresh" /></button>
+            <button v-if="canEdit" class="primary" :disabled="busy" aria-haspopup="dialog" @click="openUpload"><Icon name="upload" />上传素材</button>
+          </div>
+          <button v-else-if="activeTab === 'compose' && !insideProgram && canEdit" class="primary" :disabled="busy" @click="newDraft"><Icon name="plus" />新建节目</button>
+          <button v-else-if="activeTab === 'users' && canManage" class="primary" :disabled="busy" aria-haspopup="dialog" @click="openUserDialog()"><Icon name="plus" />新增用户</button>
+          <button v-else-if="activeTab === 'devices' && !insideDevice && canManage" class="primary" :disabled="busy" aria-haspopup="dialog" @click="openPairing"><Icon name="plus" />配对新终端</button>
+          <div v-else-if="insideDevice" class="actions">
+            <button @click="refreshTerminal"><Icon name="refresh" />刷新状态</button>
+            <button v-if="canManage && selectedDevice && (selectedDevice.state === 'paired' || selectedDevice.state === 'pending')"
+              class="danger" :disabled="busy" @click="revokeDevice(selectedDevice)">吊销设备凭据</button>
+          </div>
+        </header>
+        <section v-if="activeTab === 'assets'" class="panel catalog" aria-labelledby="asset-list-title">
+          <ListToolbar title="素材库" title-id="asset-list-title" v-model:query="assetList.query" v-model:filter="assetList.filter" search-label="搜索素材名称或摘要"
+            filter-label="筛选素材类型" :options="assetFilters" :count="assetList.rows.length" :selected="assetList.selected.length"
+            :busy="busy" :feedback="batchFeedback.assets" @clear="assetList.clear">
+            <template #tools>
+              <div class="view-switch" role="group" aria-label="显示方式">
+                <button class="icon-button" aria-label="网格视图" title="网格视图" :aria-pressed="assetGrid" @click="assetGrid = true"><Icon name="grid" /></button>
+                <button class="icon-button" aria-label="列表视图" title="列表视图" :aria-pressed="!assetGrid" @click="assetGrid = false"><Icon name="list" /></button>
+              </div>
+            </template>
+            <button class="danger" :disabled="busy" @click="removeAssets(assetList.selected)">批量移除</button>
           </ListToolbar>
-          <div class="data-table list-table">
-            <table aria-label="已保存节目">
+          <dialog v-if="canEdit" ref="uploadDialog" class="form-dialog" aria-labelledby="upload-title"
+            @close="closeUpload" @cancel="busy && $event.preventDefault()">
+            <h2 id="upload-title">上传素材</h2>
+            <form @submit.prevent="upload">
+              <label class="file-picker">
+                <Icon name="upload" />
+                <strong>{{ file?.name || '点击选择图片或视频' }}</strong>
+                <span v-if="file" class="muted">{{ fileSize(file.size) }} · 点击重新选择</span>
+                <input type="file" aria-label="选择文件" accept="image/jpeg,image/png,video/mp4" @change="choose" :disabled="busy" aria-describedby="asset-upload-limits">
+              </label>
+              <p id="asset-upload-limits" class="muted">JPEG / PNG 最多 32 MiB，MP4 最多 1 GiB</p>
+              <p v-if="error" role="alert">{{ error }}</p>
+              <p v-if="busy" role="status">正在上传…</p>
+              <div class="form-actions">
+                <button type="button" :disabled="busy" @click="uploadDialog?.close()">取消</button>
+                <button class="primary" type="submit" :disabled="busy || !file">上传</button>
+              </div>
+            </form>
+          </dialog>
+          <p v-if="uploaded" class="notice" role="status">已上传 {{ uploaded }}</p>
+          <p v-if="assetSearchActive ? assetResultsError : libraryError" role="alert">{{ assetSearchActive ? assetResultsError : libraryError }}</p>
+          <template v-if="assetGrid && assetList.rows.length">
+            <label v-if="canEdit" class="select-assets">
+              <SelectionCheckbox label="全选当前素材" :checked="assetList.all" :mixed="!assetList.all && assetList.selected.length > 0"
+                :disabled="busy || !assetList.eligible.length" @change="assetList.toggleAll" />
+              全选当前素材
+            </label>
+            <ul class="asset-grid" aria-label="素材库">
+              <li v-for="item in assetList.rows" :key="item.digest" :class="{ 'is-checked': assetList.checked.has(item.digest) }">
+                <label>
+                  <SelectionCheckbox v-if="canEdit" :label="'选择素材：' + assetName(item)" :checked="assetList.checked.has(item.digest)"
+                    :disabled="busy" @change="assetList.toggle(item.digest, $event)" />
+                  <MediaThumb :item="item" />
+                  <strong :title="assetName(item)">{{ assetName(item) }}</strong>
+                </label>
+                <div class="asset-caption">
+                  <span>{{ item.mime === 'video/mp4' ? 'MP4' : item.mime === 'image/png' ? 'PNG' : 'JPEG' }} · {{ fileSize(item.bytes) }}</span>
+                  <button v-if="canEdit" class="icon-button danger" title="移除" :disabled="busy" :aria-label="'移除素材：' + assetName(item)"
+                    @click="removeAssets([item])"><Icon name="trash" /></button>
+                </div>
+              </li>
+            </ul>
+          </template>
+          <div v-else-if="assetList.rows.length" class="data-table list-table">
+            <table aria-label="素材库">
               <thead><tr>
-                <th v-if="canPublish" scope="col" class="select-cell">
-                  <SelectionCheckbox label="全选当前可发布节目" :checked="programList.all" :mixed="!programList.all && programList.selected.length > 0"
-                    :disabled="busy || !programList.eligible.length" @change="programList.toggleAll" />
+                <th v-if="canEdit" scope="col" class="select-cell">
+                  <SelectionCheckbox label="全选当前素材" :checked="assetList.all" :mixed="!assetList.all && assetList.selected.length > 0"
+                    :disabled="busy || !assetList.eligible.length" @change="assetList.toggleAll" />
                 </th>
-                <th scope="col">节目名称</th><th scope="col">草稿版本</th><th scope="col">播放方式</th>
-                <th v-if="canPublish" scope="col">发布终端</th><th scope="col">更新时间</th><th scope="col">操作</th>
+                <th scope="col">素材名称</th><th scope="col">类型</th><th scope="col">大小</th><th scope="col">上传时间</th><th v-if="canEdit" scope="col" class="row-action">操作</th>
               </tr></thead>
               <tbody>
-                <tr v-for="item in programList.rows" :key="item.id">
-                  <td v-if="canPublish" class="select-cell"><SelectionCheckbox :label="'选择节目：' + item.name"
-                    :checked="programTargets(item.id).length > 0 && programList.checked.has(item.id)" :disabled="busy || !programTargets(item.id).length"
-                    @change="programList.toggle(item.id, $event)" /></td>
-                  <th scope="row">{{ item.name }}</th>
-                  <td>{{ item.version }}</td><td>{{ item.loop ? '循环播放' : '单次播放' }}</td>
-                  <td v-if="canPublish">{{ programTargets(item.id).length ? programTargets(item.id).length + ' 台' : '未分配' }}</td>
-                  <td>{{ localTime(item.updated_at) }}</td>
-                  <td><button :disabled="busy" :aria-label="'查看节目：' + item.name" @click="openDraft(item.id)">查看详情</button></td>
+                <tr v-for="item in assetList.rows" :key="item.digest">
+                  <td v-if="canEdit" class="select-cell"><SelectionCheckbox :label="'选择素材：' + assetName(item)"
+                    :checked="assetList.checked.has(item.digest)" :disabled="busy" @change="assetList.toggle(item.digest, $event)" /></td>
+                  <th scope="row"><span class="row-title"><MediaThumb :item="item" />{{ assetName(item) }}</span></th>
+                  <td data-label="类型">{{ item.mime === 'video/mp4' ? '视频' : '图片' }}</td>
+                  <td data-label="大小">{{ fileSize(item.bytes) }}</td>
+                  <td data-label="上传时间" class="date-cell">{{ item.uploaded_at ? localTime(item.uploaded_at) : '—' }}</td>
+                  <td v-if="canEdit" class="row-action"><button class="link-button danger" :disabled="busy" :aria-label="'移除素材：' + assetName(item)"
+                    @click="removeAssets([item])">移除</button></td>
                 </tr>
-                <tr v-if="!programList.rows.length"><td class="empty-state" :colspan="canPublish ? 7 : 5">{{ drafts.length ? '没有符合条件的节目' : '暂无已保存节目' }}</td></tr>
               </tbody>
             </table>
           </div>
+          <EmptyState v-else :icon="assetSearchActive ? 'search' : 'assets'"
+            :title="assetCatalogBusy ? '正在加载素材…' : assetSearchActive ? '没有符合条件的素材' : '暂无素材'"
+            :hint="!assetSearchActive && canEdit && !assetCatalogBusy ? '上传图片或 MP4 视频，开始编排节目。' : ''" />
+          <button v-if="assetCatalogNext" class="load-more" :disabled="assetCatalogBusy || busy" @click="loadAssetCatalog(true)">加载更多</button>
         </section>
-        <div v-else class="compose-main">
-          <button class="back-button" :disabled="busy" @click="backToPrograms">← 返回节目列表</button>
-          <section v-if="creatingDraft && !draftName" class="panel compose-editor">
-            <h2>新建节目</h2>
-            <form class="create-program-form" @submit.prevent="startProgram">
-              <label>节目名称<input v-model="newProgramName" placeholder="输入节目名称" maxlength="80" required></label>
-              <button class="primary" type="submit" :disabled="!newProgramName.trim()">开始编排</button>
-            </form>
-          </section>
-          <template v-else>
-          <section class="panel compose-editor">
-            <header class="section-heading">
-              <h2>{{ draft ? (canEdit ? '编辑节目' : '节目详情') : '新节目' }}</h2>
-              <div class="compose-save">
-                <span class="muted" role="status">{{ draftDirty ? '未保存' : saveMessage || (draft ? '已保存 · 版本 ' + draft.version : '') }}</span>
-                <button v-if="canEdit" class="primary" :disabled="busy || !draftName.trim() || !durationsValid || !draftDirty"
-                  @click="saveDraft">保存草稿</button>
-              </div>
-            </header>
-            <fieldset class="program-settings">
-              <legend>节目参数</legend>
-              <div class="program-settings-fields">
-                <label v-if="canPublish" class="validity-field">有效期（小时）
-                  <input v-model.number="hours" type="number" min="1" max="168" :disabled="busy">
-                </label>
-                <label class="compose-loop"><input v-model="loop" type="checkbox" :disabled="busy || !canEdit">循环播放</label>
-              </div>
-            </fieldset>
-            <div class="queue">
-              <div class="section-heading queue-heading">
-                <div><h3>节目素材</h3><small class="muted">{{ program.length }} / 50 项 · 按列表顺序播放</small></div>
-                <button v-if="canEdit" :disabled="busy || program.length >= 50" :aria-expanded="showAssetPicker"
-                  @click="showAssetPicker = !showAssetPicker; pickedAssets = []">{{ showAssetPicker ? '收起素材库' : '＋ 添加素材' }}</button>
-              </div>
-              <ol v-if="program.length" class="queue-list">
-                <li v-for="(item, index) in program" :key="item.id" class="queue-row">
-                  <span class="queue-index" aria-hidden="true">{{ index + 1 }}</span>
-                  <span class="queue-title">
-                    <strong>{{ item.name }}</strong>
-                    <small>{{ item.mime === 'video/mp4' ? '视频' : '图片' }}</small>
-                  </span>
-                  <label v-if="item.mime !== 'video/mp4'" class="queue-duration">
-                    <input v-model.number="item.duration" :aria-label="'播放时长（秒）：' + item.name"
-                      type="number" min="1" max="3600" step="1" :disabled="busy || !canEdit" @change="publishedCount = undefined">秒
-                  </label>
-                  <span v-else class="muted">播完切换</span>
-                  <div v-if="canEdit" class="queue-actions">
-                    <button :aria-label="'上移：' + item.name" title="上移" :disabled="busy || index === 0" @click="moveEntry(index, -1)">↑</button>
-                    <button :aria-label="'下移：' + item.name" title="下移" :disabled="busy || index === program.length - 1" @click="moveEntry(index, 1)">↓</button>
-                    <button :aria-label="'移除：' + item.name" :disabled="busy" @click="removeEntry(index)">移除</button>
-                  </div>
-                </li>
-              </ol>
-              <div v-else class="queue-empty">
-                <strong>播放列表为空</strong>
-              </div>
-              <div v-if="canEdit && showAssetPicker" class="batch-picker">
-                <h4>可添加素材</h4>
-                <ul v-if="library.length" class="checklist" aria-label="可添加素材">
-                  <li v-for="item in library" :key="item.digest">
-                    <label><input v-model="pickedAssets" type="checkbox" :value="item.digest"
-                      :disabled="busy || (!pickedAssets.includes(item.digest) && pickedAssets.length + program.length >= 50)">
-                      <span>{{ assetName(item) }}</span><small>{{ item.mime === 'video/mp4' ? '视频' : '图片' }}</small>
-                    </label>
-                  </li>
-                </ul>
-                <p v-else>{{ libraryBusy ? '正在加载素材…' : '素材库为空' }}</p>
-                <div class="batch-actions">
-                  <button v-if="libraryNext" :disabled="libraryBusy || busy" @click="loadLibrary(true)">加载更多素材</button>
-                  <button v-if="!library.length && !libraryBusy" :disabled="busy" @click="navigate('assets')">前往素材管理</button>
-                  <button class="primary" :disabled="busy || !pickedAssets.length" @click="addPickedAssets">添加已选素材（{{ pickedAssets.length }}）</button>
-                </div>
-              </div>
-              <p v-if="libraryError" role="alert">{{ libraryError }}</p>
-              <p v-if="!durationsValid" role="alert">图片时长请输入 1 到 3600 秒的整数。</p>
-            </div>
-          </section>
-          <section v-if="canPublish" class="panel compose-publish">
-            <div class="section-heading">
-              <div>
-                <h2>发布终端</h2>
-                <small class="muted">{{ assignedDevices.length }} 台已添加</small>
-              </div>
-              <button :disabled="busy || !draft" :aria-expanded="showTargetPicker"
-                @click="showTargetPicker = !showTargetPicker; pickedDevices = []">{{ showTargetPicker ? '收起终端列表' : '＋ 添加终端' }}</button>
-            </div>
-            <div class="data-table assigned-list">
-              <table aria-label="已添加终端">
-                <thead><tr><th scope="col">终端名称</th><th scope="col">状态</th><th scope="col">有效方向和分辨率</th><th scope="col">目标版本</th><th scope="col">操作</th></tr></thead>
+        <div v-else-if="activeTab === 'compose'" class="compose-layout">
+          <section v-if="!draft && !creatingDraft" class="panel catalog" aria-labelledby="compose-library-title">
+            <ListToolbar title="节目列表" title-id="compose-library-title" v-model:query="programList.query" v-model:filter="programList.filter" search-label="搜索节目名称"
+              filter-label="筛选节目" :options="programFilters" :count="programList.rows.length" :selected="programList.selected.length"
+              :busy="busy" :feedback="batchFeedback.compose" @clear="programList.clear">
+              <label class="batch-hours">有效期（小时）<input v-model.number="batchHours" type="number" min="1" max="168" :disabled="busy"></label>
+              <button class="primary" :disabled="busy || !Number.isFinite(batchHours) || batchHours < 1 || batchHours > 168" @click="batchPublish">批量发布</button>
+            </ListToolbar>
+            <p v-if="draftListError" role="alert">{{ draftListError }}</p>
+            <div class="data-table list-table">
+              <table aria-label="已保存节目">
+                <thead><tr>
+                  <th v-if="canPublish" scope="col" class="select-cell">
+                    <SelectionCheckbox label="全选当前可发布节目" :checked="programList.all" :mixed="!programList.all && programList.selected.length > 0"
+                      :disabled="busy || !programList.eligible.length" @change="programList.toggleAll" />
+                  </th>
+                  <th scope="col">节目名称</th><th scope="col">草稿版本</th><th scope="col">播放方式</th>
+                  <th v-if="canPublish" scope="col">发布终端</th><th scope="col">更新时间</th><th scope="col" class="row-action">操作</th>
+                </tr></thead>
                 <tbody>
-                  <tr v-for="device in assignedDevices" :key="device.id">
-                    <th scope="row">{{ device.name }}</th>
-                    <td><span class="status-chip" :class="{ 'is-positive': online(device), 'is-warning': device.state === 'pending' || device.state === 'expired' }">{{ deviceStatus(device) }}</span></td>
-                    <td>{{ deviceDisplay(device) }}</td>
-                    <td>{{ device.target_revision || '待发布' }}</td>
-                    <td><button :disabled="busy" :aria-label="'移除终端：' + device.name"
-                      title="移除后可分配给其他节目，已下发内容仍按原有效期播放" @click="removeTarget(device)">移除</button></td>
+                  <tr v-for="item in programList.rows" :key="item.id">
+                    <td v-if="canPublish" class="select-cell"><SelectionCheckbox :label="'选择节目：' + item.name"
+                      :checked="programTargets(item.id).length > 0 && programList.checked.has(item.id)" :disabled="busy || !programTargets(item.id).length"
+                      @change="programList.toggle(item.id, $event)" /></td>
+                    <th scope="row"><span class="row-title"><span class="row-icon"><Icon name="player" /></span>{{ item.name }}</span></th>
+                    <td data-label="草稿版本"><span class="version">V{{ item.version }}</span></td>
+                    <td data-label="播放方式"><span class="row-title"><Icon :name="item.loop ? 'loop' : 'player'" />{{ item.loop ? '循环播放' : '单次播放' }}</span></td>
+                    <td v-if="canPublish" data-label="发布终端">{{ programTargets(item.id).length ? programTargets(item.id).length + ' 台' : '未分配' }}</td>
+                    <td class="date-cell" data-label="更新时间">{{ localTime(item.updated_at) }}</td>
+                    <td class="row-action"><button class="link-button" :disabled="busy" :aria-label="'查看节目：' + item.name" @click="openDraft(item.id)">查看详情<Icon name="next" /></button></td>
                   </tr>
-                  <tr v-if="!assignedDevices.length">
-                    <td colspan="5" class="assigned-empty">{{ draft ? '暂无已添加终端' : '保存草稿后可添加终端。' }}</td>
-                  </tr>
+                  <tr v-if="!programList.rows.length"><td class="empty-state" :colspan="canPublish ? 7 : 5">
+                    <EmptyState :icon="drafts.length ? 'search' : 'compose'" :title="drafts.length ? '没有符合条件的节目' : '暂无已保存节目'"
+                      :hint="!drafts.length && canEdit ? '新建节目后，可选择素材并设置播放顺序。' : ''" />
+                  </td></tr>
                 </tbody>
               </table>
             </div>
-            <div v-if="showTargetPicker && draft" class="batch-picker target-picker">
-              <h4>可添加终端</h4>
-              <ul v-if="targetOptions.length" class="checklist" aria-label="可添加终端">
-                <li v-for="device in targetOptions" :key="device.id">
-                  <label><input v-model="pickedDevices" type="checkbox" :value="device.id" :disabled="busy || Boolean(device.program_id)">
-                    <span>{{ device.name }}<br><small>{{ deviceDisplay(device) }}</small></span>
-                    <small>{{ device.program_id ? '已分配给 ' + device.program_name : deviceStatus(device) }}</small>
-                  </label>
-                </li>
-              </ul>
-              <p v-else class="muted">暂无其他已配对终端。</p>
-              <div class="batch-actions">
-                <button class="primary" :disabled="busy || !availablePickedTargets.length"
-                  @click="addTargets">添加已选终端（{{ availablePickedTargets.length }}）</button>
-              </div>
-            </div>
-            <p v-if="fleetError" role="alert">{{ fleetError }}</p>
-            <div class="publish-fields">
-              <button class="primary" :disabled="busy || Boolean(publishHint)" @click="publish">发布到 {{ publishDevices.length }} 台终端</button>
-            </div>
-            <p v-if="publishedCount" class="publish-result" role="status">已发布到 {{ publishedCount }} 台终端 · 到期时间 {{ expires }}</p>
-            <p v-else-if="publishHint" class="muted publish-note">{{ publishHint }}</p>
           </section>
-          </template>
+          <div v-else class="compose-main">
+            <section v-if="creatingDraft && !draftName" class="panel create-program">
+              <h2><Icon name="player" /> 节目信息</h2>
+              <form class="create-program-form" @submit.prevent="startProgram">
+                <label>节目名称<input v-model="newProgramName" placeholder="例如，大厅欢迎屏" autofocus maxlength="80" required></label>
+                <button class="primary" type="submit" :disabled="!newProgramName.trim()">开始编排<Icon name="arrow" /></button>
+              </form>
+            </section>
+            <div v-else class="editor-layout" :class="{ 'can-publish': canPublish }">
+              <section class="panel compose-editor">
+                <header class="section-heading">
+                  <h2><Icon name="player" /> 节目编排</h2>
+                  <div class="compose-save">
+                    <span class="muted" role="status">{{ draftDirty ? '未保存' : saveMessage || (draft ? '已保存 · 版本 ' + draft.version : '') }}</span>
+                    <button v-if="canEdit" class="primary" :disabled="busy || !draftName.trim() || !durationsValid || !draftDirty"
+                      @click="saveDraft">保存草稿</button>
+                  </div>
+                </header>
+                <div class="program-settings">
+                  <span class="muted">{{ program.length }} / 50 项素材 · 按列表顺序播放</span>
+                  <label class="compose-loop"><input v-model="loop" type="checkbox" :disabled="busy || !canEdit">循环播放</label>
+                </div>
+                <div class="queue">
+                  <div class="section-heading queue-heading">
+                    <h3>节目素材</h3>
+                    <button v-if="canEdit" :disabled="busy || (program.length >= 50 && !showAssetPicker)" :aria-expanded="showAssetPicker"
+                      @click="showAssetPicker = !showAssetPicker; pickedAssets = []"><Icon :name="showAssetPicker ? 'close' : 'plus'" />{{ showAssetPicker ? '收起素材库' : '添加素材' }}</button>
+                  </div>
+                  <div v-if="canEdit && showAssetPicker" class="batch-picker">
+                    <h4>可添加素材</h4>
+                    <ul v-if="library.length" class="checklist" aria-label="可添加素材">
+                      <li v-for="item in library" :key="item.digest">
+                        <label><input v-model="pickedAssets" type="checkbox" :value="item.digest"
+                          :disabled="busy || (!pickedAssets.includes(item.digest) && pickedAssets.length + program.length >= 50)">
+                          <span class="row-title"><MediaThumb :item="item" />{{ assetName(item) }}</span><small>{{ item.mime === 'video/mp4' ? '视频' : '图片' }}</small>
+                        </label>
+                      </li>
+                    </ul>
+                    <p v-else>{{ libraryBusy ? '正在加载素材…' : '素材库为空' }}</p>
+                    <div class="batch-actions">
+                      <button v-if="libraryNext" :disabled="libraryBusy || busy" @click="loadLibrary(true)">加载更多素材</button>
+                      <button v-if="!library.length && !libraryBusy" :disabled="busy" @click="navigate('assets')">前往素材管理</button>
+                      <button class="primary" :disabled="busy || !pickedAssets.length" @click="addPickedAssets">添加已选素材（{{ pickedAssets.length }}）</button>
+                    </div>
+                  </div>
+                  <ol v-if="program.length" class="queue-list">
+                    <li v-for="(item, index) in program" :key="item.id" class="queue-row">
+                      <span class="queue-index" aria-hidden="true">{{ index + 1 }}</span>
+                      <MediaThumb :item="item" />
+                      <span class="queue-title">
+                        <strong>{{ item.name }}</strong>
+                        <small>{{ item.mime === 'video/mp4' ? '视频' : '图片' }}</small>
+                      </span>
+                      <label v-if="item.mime !== 'video/mp4'" class="queue-duration">
+                        <input v-model.number="item.duration" :aria-label="'播放时长（秒）：' + item.name"
+                          type="number" min="1" max="3600" step="1" :disabled="busy || !canEdit" @change="publishedCount = undefined">秒
+                      </label>
+                      <span v-else class="muted">播完切换</span>
+                      <div v-if="canEdit" class="queue-actions">
+                        <button :aria-label="'上移：' + item.name" title="上移" :disabled="busy || index === 0" @click="moveEntry(index, -1)">↑</button>
+                        <button :aria-label="'下移：' + item.name" title="下移" :disabled="busy || index === program.length - 1" @click="moveEntry(index, 1)">↓</button>
+                        <button class="danger" :aria-label="'移除：' + item.name" :disabled="busy" @click="removeEntry(index)">移除</button>
+                      </div>
+                    </li>
+                  </ol>
+                  <EmptyState v-else-if="!showAssetPicker" icon="player" title="播放列表为空" :hint="canEdit ? '添加素材后，可以调整顺序与图片时长。' : ''" />
+                  <p v-if="libraryError" role="alert">{{ libraryError }}</p>
+                  <p v-if="!durationsValid" role="alert">图片时长请输入 1 到 3600 秒的整数。</p>
+                </div>
+              </section>
+              <section v-if="canPublish" class="panel compose-publish">
+                <div class="section-heading">
+                  <div>
+                    <h2><Icon name="compose" /> 发布终端</h2>
+                    <small class="muted">{{ assignedDevices.length }} 台已添加</small>
+                  </div>
+                  <button :disabled="busy || !draft" :aria-expanded="showTargetPicker"
+                    @click="showTargetPicker = !showTargetPicker; pickedDevices = []"><Icon :name="showTargetPicker ? 'close' : 'plus'" />{{ showTargetPicker ? '收起终端列表' : '添加终端' }}</button>
+                </div>
+                <div v-if="assignedDevices.length" class="data-table assigned-list">
+                  <table aria-label="已添加终端">
+                    <thead><tr><th scope="col">终端名称</th><th scope="col">状态</th><th scope="col">操作</th></tr></thead>
+                    <tbody>
+                      <tr v-for="device in assignedDevices" :key="device.id">
+                        <th scope="row">{{ device.name }}<small class="muted">{{ deviceDisplay(device) }}</small>
+                          <small class="muted">{{ device.target_revision ? '目标版本 V' + device.target_revision : '待发布' }}</small>
+                        </th>
+                        <td><span class="status-chip" :class="{ 'is-positive': online(device), 'is-warning': device.state === 'pending' || device.state === 'expired' }">{{ deviceStatus(device) }}</span></td>
+                        <td><button class="danger link-button" :disabled="busy" :aria-label="'移除终端：' + device.name"
+                          title="移除后可分配给其他节目，已下发内容仍按原有效期播放" @click="removeTarget(device)">移除</button></td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+                <p v-else-if="!showTargetPicker" class="assigned-empty">{{ draft ? '暂无已添加终端' : '保存草稿后可添加终端。' }}</p>
+                <div v-if="showTargetPicker && draft" class="batch-picker target-picker">
+                  <h4>可添加终端</h4>
+                  <ul v-if="targetOptions.length" class="checklist" aria-label="可添加终端">
+                    <li v-for="device in targetOptions" :key="device.id">
+                      <label><input v-model="pickedDevices" type="checkbox" :value="device.id" :disabled="busy || Boolean(device.program_id)">
+                        <span>{{ device.name }}<br><small>{{ deviceDisplay(device) }}</small></span>
+                        <small>{{ device.program_id ? '已分配给 ' + device.program_name : deviceStatus(device) }}</small>
+                      </label>
+                    </li>
+                  </ul>
+                  <p v-else class="muted">暂无其他已配对终端。</p>
+                  <div class="batch-actions">
+                    <button class="primary" :disabled="busy || !availablePickedTargets.length"
+                      @click="addTargets">添加已选终端（{{ availablePickedTargets.length }}）</button>
+                  </div>
+                </div>
+                <p v-if="fleetError" role="alert">{{ fleetError }}</p>
+                <div class="publish-fields">
+                  <label>发布有效期（小时）<input v-model.number="hours" type="number" min="1" max="168" :disabled="busy"></label>
+                  <button class="primary" :disabled="busy || Boolean(publishHint)" @click="publish"><Icon name="compose" />发布到 {{ publishDevices.length }} 台终端</button>
+                </div>
+                <p v-if="publishedCount" class="publish-result" role="status">已发布到 {{ publishedCount }} 台终端 · 到期时间 {{ expires }}</p>
+                <p v-else-if="publishHint" class="muted publish-note">{{ publishHint }}</p>
+              </section>
+            </div>
+          </div>
         </div>
-      </div>
-      <div v-else-if="activeTab === 'devices'">
-        <section v-if="!showDevice" class="panel" aria-labelledby="device-list-title">
-          <div class="section-heading">
-            <div><h2 id="device-list-title">终端列表</h2><small class="muted">{{ devices.length }} 台终端 · {{ devices.filter(online).length }} 台在线</small></div>
-            <div class="asset-actions">
-              <a class="secondary-action" href="?view=player" target="_blank" rel="noopener">打开浏览器终端 ↗</a>
-              <button v-if="canManage" class="primary" :disabled="busy" :aria-expanded="showPairing" @click="showPairing = !showPairing">
-                {{ showPairing ? '取消新增' : '＋ 配对新终端' }}
+        <div v-else-if="activeTab === 'devices'">
+          <template v-if="!showDevice">
+            <div class="metrics" role="group" aria-label="按终端状态筛选">
+              <button v-for="stat in deviceStats" :key="stat.filter" :class="['metric', stat.icon]"
+                :disabled="busy" :aria-pressed="deviceList.filter === stat.filter" @click="deviceList.filter = stat.filter">
+                <span class="metric-icon"><Icon :name="stat.icon" /></span>
+                <span>{{ stat.title }}<strong>{{ stat.count }}</strong></span>
               </button>
             </div>
-          </div>
-          <form v-if="canManage && showPairing" class="pair-form" @submit.prevent="createPairing">
-            <label>设备名称<input v-model="deviceName" maxlength="80" required></label>
-            <button class="primary" type="submit" :disabled="busy">生成一次性配对码</button>
-          </form>
-          <p v-if="fleetError" role="alert">{{ fleetError }}</p>
-          <ListToolbar v-model:query="deviceList.query" v-model:filter="deviceList.filter" search-label="搜索终端名称、平台或编号"
-            filter-label="筛选终端状态" :options="deviceFilters" :count="deviceList.rows.length" :selected="deviceList.selected.length"
-            :busy="busy" :feedback="batchFeedback.devices" @clear="deviceList.clear">
-            <button class="danger" :disabled="busy" @click="batchRevoke">批量吊销凭据</button>
-          </ListToolbar>
-          <div class="data-table list-table">
-            <table aria-label="终端列表">
-              <thead><tr>
-                <th v-if="canManage" scope="col" class="select-cell"><SelectionCheckbox label="全选当前可管理终端"
-                  :checked="deviceList.all" :mixed="!deviceList.all && deviceList.selected.length > 0"
-                  :disabled="busy || !deviceList.eligible.length" @change="deviceList.toggleAll" /></th>
-                <th scope="col">终端名称</th><th scope="col">平台</th><th scope="col">状态</th><th scope="col">所属节目</th>
-                <th scope="col">目标版本</th><th scope="col">最近在线</th><th scope="col">操作</th>
-              </tr></thead>
-              <tbody>
-                <tr v-for="device in deviceList.rows" :key="device.id">
-                  <td v-if="canManage" class="select-cell"><SelectionCheckbox :label="'选择终端：' + device.name"
-                    :checked="device.state !== 'revoked' && deviceList.checked.has(device.id)" :disabled="busy || (device.state !== 'paired' && device.state !== 'pending')"
-                    @change="deviceList.toggle(device.id, $event)" /></td>
-                  <th scope="row">{{ device.name }} <small class="muted">#{{ device.id }}</small></th>
-                  <td>{{ platformName(device) }}</td>
-                  <td><span class="status-chip" :class="{ 'is-positive': online(device), 'is-warning': device.state === 'pending' || device.state === 'expired' }">{{ deviceStatus(device) }}</span></td>
-                  <td>{{ device.program_name || '—' }}</td>
-                  <td>{{ device.target_revision || '—' }}</td>
-                  <td>{{ device.last_seen ? localTime(device.last_seen) : '—' }}</td>
-                  <td><button @click="viewDevice(device.id)" :disabled="busy" :aria-label="'查看详情：' + device.name">查看详情</button></td>
-                </tr>
-                <tr v-if="!deviceList.rows.length"><td class="empty-state" :colspan="canManage ? 8 : 7">{{ devices.length ? '没有符合条件的终端' : '暂无终端' }}</td></tr>
-              </tbody>
-            </table>
-          </div>
-        </section>
-        <div v-else>
-          <button class="back-button" @click="closeDevice">← 返回终端列表</button>
-          <section class="panel terminal-panel" aria-labelledby="terminal-detail-title">
-            <header class="section-heading terminal-heading">
-              <div class="terminal-identity">
-                <h2 id="terminal-detail-title">{{ selectedDevice?.name || '终端详情' }}</h2>
-                <div v-if="selectedDevice" class="terminal-meta">
-                  <span class="muted">#{{ selectedDevice.id }} · {{ platformName(selectedDevice) }}</span>
-                  <span class="status-chip" :class="{ 'is-positive': online(selectedDevice), 'is-warning': selectedDevice.state === 'pending' || selectedDevice.state === 'expired' }">{{ deviceStatus(selectedDevice) }}</span>
+            <dialog v-if="canManage" class="form-dialog" ref="pairDialog" aria-labelledby="pair-title"
+              @close="error = ''" @cancel="busy && $event.preventDefault()">
+              <h2 id="pair-title">配对新终端</h2>
+              <form @submit.prevent="createPairing">
+                <label>设备名称<input v-model="deviceName" maxlength="80" placeholder="例如，一楼接待大厅" autofocus required :disabled="busy"></label>
+                <p class="muted">生成后，请在 10 分钟内将配对码输入浏览器播放器或 Android 终端。</p>
+                <p v-if="error" role="alert">{{ error }}</p>
+                <div class="form-actions">
+                  <button type="button" :disabled="busy" @click="pairDialog?.close()">取消</button>
+                  <button class="primary" type="submit" :disabled="busy || !deviceName.trim()">生成一次性配对码</button>
                 </div>
+              </form>
+            </dialog>
+            <section class="panel catalog" aria-labelledby="device-list-title">
+              <ListToolbar title="终端列表" title-id="device-list-title" v-model:query="deviceList.query" v-model:filter="deviceList.filter" search-label="搜索终端名称、平台或编号"
+                filter-label="筛选终端状态" :options="deviceFilters" :count="deviceList.rows.length" :selected="deviceList.selected.length"
+                :busy="busy" :feedback="batchFeedback.devices" @clear="deviceList.clear">
+                <button class="danger" :disabled="busy" @click="batchRevoke">批量吊销凭据</button>
+              </ListToolbar>
+              <p v-if="fleetError" role="alert">{{ fleetError }}</p>
+              <div class="data-table list-table">
+                <table aria-label="终端列表">
+                  <thead><tr>
+                    <th v-if="canManage" scope="col" class="select-cell"><SelectionCheckbox label="全选当前可管理终端"
+                      :checked="deviceList.all" :mixed="!deviceList.all && deviceList.selected.length > 0"
+                      :disabled="busy || !deviceList.eligible.length" @change="deviceList.toggleAll" /></th>
+                    <th scope="col">终端名称</th><th scope="col">平台</th><th scope="col">状态</th><th scope="col">所属节目</th>
+                    <th scope="col">目标版本</th><th scope="col">最近在线</th><th scope="col" class="row-action">操作</th>
+                  </tr></thead>
+                  <tbody>
+                    <tr v-for="device in deviceList.rows" :key="device.id">
+                      <td v-if="canManage" class="select-cell"><SelectionCheckbox :label="'选择终端：' + device.name"
+                        :checked="device.state !== 'revoked' && deviceList.checked.has(device.id)" :disabled="busy || (device.state !== 'paired' && device.state !== 'pending')"
+                        @change="deviceList.toggle(device.id, $event)" /></td>
+                      <th scope="row">
+                        <span class="row-title"><span class="row-icon"><Icon name="devices" /></span>
+                          <span>{{ device.name }}<small class="row-note">ID {{ device.id }}</small></span>
+                        </span>
+                      </th>
+                      <td data-label="平台">{{ platformName(device) }}</td>
+                      <td data-label="状态"><span class="status-chip" :class="{ 'is-positive': online(device), 'is-warning': device.state === 'pending' || device.state === 'expired' }">{{ deviceStatus(device) }}</span></td>
+                      <td data-label="所属节目">{{ device.program_name || '—' }}</td>
+                      <td data-label="目标版本">{{ device.target_revision || '—' }}</td>
+                      <td data-label="最近在线" class="date-cell">{{ device.last_seen ? localTime(device.last_seen) : '—' }}</td>
+                      <td class="row-action"><button class="link-button" @click="viewDevice(device.id)" :disabled="busy" :aria-label="'查看详情：' + device.name">查看详情<Icon name="next" /></button></td>
+                    </tr>
+                    <tr v-if="!deviceList.rows.length"><td class="empty-state" :colspan="canManage ? 8 : 7">
+                      <EmptyState :icon="devices.length ? 'search' : 'devices'" :title="devices.length ? '没有符合条件的终端' : '暂无终端'"
+                        :hint="!devices.length && canManage ? '点击「配对新终端」，将第一块屏幕接入工作台。' : ''" />
+                    </td></tr>
+                  </tbody>
+                </table>
               </div>
-              <div class="terminal-actions">
-                <button @click="refreshTerminal">刷新状态</button>
-                <button v-if="canManage && selectedDevice && (selectedDevice.state === 'paired' || selectedDevice.state === 'pending')"
-                  class="danger" :disabled="busy" @click="revokeDevice(selectedDevice)">吊销设备凭据</button>
+            </section>
+          </template>
+          <div v-else>
+            <div v-if="pairing && pairing.id === monitorDevice && selectedDevice?.state === 'pending'" class="pairing-message" role="status">
+              <div>
+                <span>一次性配对码</span>
+                <strong>{{ pairing.code }}</strong>
+                <small>请在播放器中输入配对码，{{ new Date(pairing.expires_at).toLocaleTimeString() }} 过期</small>
               </div>
-            </header>
-            <p v-if="pairing && pairing.id === monitorDevice && selectedDevice?.state === 'pending'" class="notice">
-              配对码 <strong>{{ pairing.code }}</strong> · {{ new Date(pairing.expires_at).toLocaleTimeString() }} 过期
-            </p>
+              <button @click="copyPairing"><Icon :name="copyState === 'done' ? 'check' : 'copy'" />
+                {{ copyState === 'done' ? '已复制' : copyState === 'manual' ? '请手动选择配对码复制' : '复制配对码' }}
+              </button>
+            </div>
             <div class="terminal-playback">
-              <section class="terminal-preview" aria-label="播放预览">
+              <section class="panel terminal-preview" aria-label="播放预览">
                 <div class="preview-toolbar">
                   <dl class="preview-facts">
                     <div><dt>所属节目</dt><dd>{{ selectedDevice?.program_name || '未分配' }}</dd></div>
@@ -1207,7 +1308,7 @@ const publishHint = computed(() => {
                     <img :key="previewKey" :src="playing.url" :alt="playing.name || (playing.mime === 'video/mp4' ? '视频缩略图' : '素材图片')"
                       class="preview-media" :class="{ 'is-loading': !previewReady }" @load="previewReady = true" @error="previewError = true">
                   </div>
-                  <p v-if="!playing || !previewReady || previewError" class="preview-message" role="status">{{ previewMessage }}</p>
+                  <p v-if="!playing || !previewReady || previewError" class="preview-message" role="status"><Icon name="devices" />{{ previewMessage }}</p>
                 </div>
                 <div v-if="playing" class="preview-caption">
                   <strong>{{ playing.name || (playing.mime === 'video/mp4' ? '视频素材' : '图片素材') }}</strong>
@@ -1225,7 +1326,7 @@ const publishHint = computed(() => {
                       <dt>设备</dt><dd>{{ terminal.details.model }}<span v-if="terminal.details.os_version"> · Android {{ terminal.details.os_version }}</span> · 应用 {{ terminal.details.app_version }}</dd>
                       <dt>上报分辨率</dt><dd>{{ terminal.details.width }} × {{ terminal.details.height }}</dd>
                       <dt>设备运行时长</dt><dd>{{ Math.floor(terminal.details.uptime_seconds / 60) }} 分钟</dd>
-                      <dt>可用存储</dt><dd>{{ mib(terminal.details.free_bytes) }}</dd>
+                      <dt>可用存储</dt><dd>{{ fileSize(terminal.details.free_bytes) }}</dd>
                       <dt>最近下载</dt><dd v-if="terminal.details.download_revision">版本 {{ terminal.details.download_revision }} · {{ Math.floor(100 * terminal.details.download_bytes / (terminal.details.total_bytes || 1)) }}%</dd><dd v-else>暂无</dd>
                       <dt>校验通过的缓存</dt><dd>{{ terminal.details.verified_revision ? '版本 ' + terminal.details.verified_revision : '暂无有效缓存' }}</dd>
                       <dt>最近首帧</dt><dd>{{ terminal.details.first_frame_at ? localTime(terminal.details.first_frame_at) : '暂无' }}</dd>
@@ -1236,7 +1337,7 @@ const publishHint = computed(() => {
                   </dl>
                 </details>
               </section>
-              <section class="terminal-history" aria-labelledby="terminal-events-title">
+              <section class="panel terminal-history" aria-labelledby="terminal-events-title">
                 <div class="section-heading">
                   <h3 id="terminal-events-title">最近播出记录</h3>
                   <span v-if="history.length" class="muted">{{ history.length }} 条</span>
@@ -1256,146 +1357,193 @@ const publishHint = computed(() => {
                 </div>
               </section>
             </div>
-          </section>
+          </div>
         </div>
-      </div>
-      <div v-else-if="canManage">
-        <section class="panel users-panel" aria-labelledby="users-title">
-          <div class="section-heading users-heading">
-            <div>
-              <h2 id="users-title">用户列表</h2>
-              <small class="muted">{{ users.length }} 个账号</small>
+        <div v-else-if="canManage">
+          <section class="panel catalog" aria-labelledby="users-title">
+            <ListToolbar title="用户列表" title-id="users-title" v-model:query="userList.query" v-model:filter="userList.filter" search-label="搜索用户名或角色"
+              filter-label="筛选账号" :options="userFilters" :count="userList.rows.length" :selected="userList.selected.length"
+              :busy="busy" :feedback="batchFeedback.users" @clear="userList.clear">
+              <button class="danger" :disabled="busy" @click="batchDisable">批量停用</button>
+            </ListToolbar>
+            <p v-if="userError" role="alert">{{ userError }}</p>
+            <p v-if="userNotice" class="notice" role="status">{{ userNotice }}</p>
+            <div class="data-table list-table">
+              <table aria-label="用户列表">
+                <thead><tr>
+                  <th scope="col" class="select-cell"><SelectionCheckbox label="全选当前可停用账号"
+                    :checked="userList.all" :mixed="!userList.all && userList.selected.length > 0"
+                    :disabled="busy || !userList.eligible.length" @change="userList.toggleAll" /></th>
+                  <th scope="col">用户名</th><th scope="col">角色</th><th scope="col">状态</th><th scope="col" class="row-action">操作</th>
+                </tr></thead>
+                <tbody>
+                  <tr v-for="user in userList.rows" :key="user.id">
+                    <td class="select-cell"><SelectionCheckbox :label="'选择账号：' + user.username"
+                      :checked="user.enabled && userList.checked.has(user.id)" :disabled="busy || !user.enabled || user.id === accountId"
+                      @change="userList.toggle(user.id, $event)" /></td>
+                    <th scope="row">
+                      <span class="user-identity">
+                        <span class="user-initial" aria-hidden="true">{{ Array.from(user.username)[0]?.toUpperCase() }}</span>
+                        <span><strong>{{ user.username }}</strong><small v-if="user.id === accountId">当前账号</small></span>
+                      </span>
+                    </th>
+                    <td data-label="角色"><span :title="roleDescriptions[user.role]">{{ roleNames[user.role] }}</span></td>
+                    <td data-label="状态"><span class="status-chip" :class="{ 'is-positive': user.enabled }">{{ user.enabled ? '已启用' : '已停用' }}</span></td>
+                    <td class="row-action">
+                      <div v-if="user.enabled" class="user-actions">
+                        <button class="link-button" :disabled="busy" :aria-label="'重置密码：' + user.username" @click="openUserDialog(user)">重置密码</button>
+                        <button class="link-button danger" :disabled="busy" :aria-label="'停用：' + user.username" @click="disableUser(user)">停用</button>
+                      </div>
+                      <span v-else aria-label="无可用操作">—</span>
+                    </td>
+                  </tr>
+                  <tr v-if="!userList.rows.length"><td colspan="5" class="empty-state">
+                    <EmptyState icon="search" :title="userError ? '用户列表暂不可用' : users.length ? '没有符合条件的账号' : '正在读取用户…'" />
+                  </td></tr>
+                </tbody>
+              </table>
             </div>
-            <button class="primary" :disabled="busy" @click="openUserDialog()">＋ 新增用户</button>
-          </div>
-          <p v-if="userError" role="alert">{{ userError }}</p>
-          <p v-if="userNotice" class="notice" role="status">{{ userNotice }}</p>
-          <ListToolbar v-model:query="userList.query" v-model:filter="userList.filter" search-label="搜索用户名或角色"
-            filter-label="筛选账号" :options="userFilters" :count="userList.rows.length" :selected="userList.selected.length"
-            :busy="busy" :feedback="batchFeedback.users" @clear="userList.clear">
-            <button class="danger" :disabled="busy" @click="batchDisable">批量停用</button>
-          </ListToolbar>
-          <div class="data-table list-table">
-            <table aria-label="用户列表">
-              <thead><tr>
-                <th scope="col" class="select-cell"><SelectionCheckbox label="全选当前可停用账号"
-                  :checked="userList.all" :mixed="!userList.all && userList.selected.length > 0"
-                  :disabled="busy || !userList.eligible.length" @change="userList.toggleAll" /></th>
-                <th scope="col">用户名</th><th scope="col">角色</th><th scope="col">状态</th><th scope="col">操作</th>
-              </tr></thead>
-              <tbody>
-                <tr v-for="user in userList.rows" :key="user.id">
-                  <td class="select-cell"><SelectionCheckbox :label="'选择账号：' + user.username"
-                    :checked="user.enabled && userList.checked.has(user.id)" :disabled="busy || !user.enabled || user.id === accountId"
-                    @change="userList.toggle(user.id, $event)" /></td>
-                  <th scope="row">
-                    <span class="user-identity">
-                      <span class="user-initial" aria-hidden="true">{{ Array.from(user.username)[0]?.toUpperCase() }}</span>
-                      <span><strong>{{ user.username }}</strong><small v-if="user.id === accountId">当前账号</small></span>
-                    </span>
-                  </th>
-                  <td><span :title="roleDescriptions[user.role]">{{ roleNames[user.role] }}</span></td>
-                  <td><span class="status-chip" :class="{ 'is-positive': user.enabled }">{{ user.enabled ? '已启用' : '已停用' }}</span></td>
-                  <td>
-                    <div v-if="user.enabled" class="user-actions">
-                      <button :disabled="busy" :aria-label="'重置密码：' + user.username" @click="openUserDialog(user)">重置密码</button>
-                      <button class="danger" :disabled="busy" :aria-label="'停用：' + user.username" @click="disableUser(user)">停用</button>
-                    </div>
-                    <span v-else aria-label="无可用操作">—</span>
-                  </td>
-                </tr>
-                <tr v-if="!userList.rows.length"><td colspan="5" class="empty-state">{{ userError ? '用户列表暂不可用' : users.length ? '没有符合条件的账号' : '正在读取用户…' }}</td></tr>
-              </tbody>
-            </table>
-          </div>
-        </section>
-        <dialog ref="userDialog" class="form-dialog" aria-labelledby="user-dialog-title" @close="clearUserDialog" @cancel="cancelUserDialog">
-          <h2 id="user-dialog-title">{{ resetUser ? '重置密码' : '新增用户' }}</h2>
-          <form v-if="resetUser" @submit.prevent="savePassword">
-            <p class="muted">账号：{{ resetUser.username }}</p>
-            <label>新密码<input v-model="replacementPassword" type="password" minlength="6" maxlength="256"
-              autocomplete="new-password" autofocus :disabled="busy" required></label>
-            <p v-if="error" role="alert">{{ error }}</p>
-            <div class="form-actions">
-              <button type="button" :disabled="busy" @click="userDialog?.close()">取消</button>
-              <button class="primary" type="submit" :disabled="busy">保存新密码</button>
-            </div>
-          </form>
-          <form v-else @submit.prevent="createUser">
-            <label>新用户名<input v-model="newUsername" maxlength="64" autocomplete="off" autofocus :disabled="busy" required></label>
-            <label>初始密码<input v-model="newPassword" type="password" minlength="6" maxlength="256" autocomplete="new-password" :disabled="busy" required></label>
-            <label>账号角色<select v-model="newRole" :disabled="busy" aria-describedby="user-role-description">
-              <option v-for="(label,key) in roleNames" :key="key" :value="key">{{ label }}</option>
-            </select></label>
-            <p id="user-role-description" class="muted">{{ roleDescriptions[newRole] }}</p>
-            <p v-if="error" role="alert">{{ error }}</p>
-            <div class="form-actions">
-              <button type="button" :disabled="busy" @click="userDialog?.close()">取消</button>
-              <button class="primary" type="submit" :disabled="busy || !newUsername.trim()">新增用户</button>
-            </div>
-          </form>
-        </dialog>
-      </div>
-    <p v-if="busy" role="status">正在处理…</p>
-    <p v-if="error && !userDialogOpen && !showUpload" role="alert">{{ error }}</p>
-    </main>
+          </section>
+          <dialog ref="userDialog" class="form-dialog" aria-labelledby="user-dialog-title" @close="clearUserDialog" @cancel="cancelUserDialog">
+            <h2 id="user-dialog-title">{{ resetUser ? '重置密码' : '新增用户' }}</h2>
+            <form v-if="resetUser" @submit.prevent="savePassword">
+              <p class="muted">账号：{{ resetUser.username }}</p>
+              <label>新密码<input v-model="replacementPassword" type="password" minlength="6" maxlength="256"
+                autocomplete="new-password" autofocus :disabled="busy" required></label>
+              <p v-if="error" role="alert">{{ error }}</p>
+              <div class="form-actions">
+                <button type="button" :disabled="busy" @click="userDialog?.close()">取消</button>
+                <button class="primary" type="submit" :disabled="busy">保存新密码</button>
+              </div>
+            </form>
+            <form v-else @submit.prevent="createUser">
+              <label>新用户名<input v-model="newUsername" maxlength="64" autocomplete="off" autofocus :disabled="busy" required></label>
+              <label>初始密码<input v-model="newPassword" type="password" minlength="6" maxlength="256" autocomplete="new-password" :disabled="busy" required></label>
+              <label>账号角色<select v-model="newRole" :disabled="busy" aria-describedby="user-role-description">
+                <option v-for="(label,key) in roleNames" :key="key" :value="key">{{ label }}</option>
+              </select></label>
+              <p id="user-role-description" class="muted">{{ roleDescriptions[newRole] }}</p>
+              <p v-if="error" role="alert">{{ error }}</p>
+              <div class="form-actions">
+                <button type="button" :disabled="busy" @click="userDialog?.close()">取消</button>
+                <button class="primary" type="submit" :disabled="busy || !newUsername.trim()">新增用户</button>
+              </div>
+            </form>
+          </dialog>
+        </div>
+        <div class="task-feedback" v-if="!userDialogOpen && !showUpload && !pairDialog?.open">
+          <span v-if="busy" role="status">正在处理…</span>
+          <p v-if="error" role="alert">{{ error }} <button class="icon-button danger" aria-label="关闭提示" @click="error = ''"><Icon name="close" /></button></p>
+        </div>
+      </main>
+    </div>
   </div>
 </template>
 
 <style src="./theme.css"></style>
 
 <style scoped>
-.workspace { min-height: 100vh; display: grid; grid-template-columns: 214px minmax(0, 1fr); }
-.sidebar { position: sticky; top: 0; height: 100dvh; display: flex; flex-direction: column; gap: 2rem; padding: 28px 18px; background: var(--color-sidebar); color: var(--color-sidebar-text); }
-.brand { display: flex; gap: .65rem; align-items: center; font-weight: 700; }
-.brand-mark { background: var(--color-accent); color: var(--color-sidebar); border-radius: var(--radius-control); padding: .45rem; }
-.sidebar nav { display: grid; gap: .5rem; }
-.sidebar nav button { text-align: left; color: var(--color-sidebar-text); background: transparent; border-color: transparent; }
-.content { padding: 26px clamp(16px, 3vw, 40px) 40px; max-width: 1600px; width: 100%; }
+.workspace { --side-width: 220px; min-height: 100dvh; display: grid; grid-template-columns: var(--side-width) minmax(0, 1fr); }
+.workspace-main { min-width: 0; }
+.sidebar {
+  position: sticky; top: 0; height: 100dvh; display: flex; flex-direction: column; padding: 0 16px 20px;
+  overflow: auto; color: var(--color-sidebar-text); background: linear-gradient(155deg, #1d2748, var(--color-sidebar) 50%, #11182f);
+}
+.brand, .mobile-brand, .account, .breadcrumbs, .user-identity, .row-title, .terminal-meta, .user-actions {
+  display: flex; align-items: center; gap: 10px;
+}
+.brand { padding: 24px 6px 12px; color: white; font-size: 18px; font-weight: 700; white-space: nowrap; }
+.brand svg { width: 38px; flex: none; }
+.brand small { display: block; font-size: 10px; font-weight: 500; color: #aab8e0; letter-spacing: .15em; }
+.sidebar nav { display: grid; padding-bottom: 32px; gap: 6px; }
+.sidebar nav small { margin: 30px 14px 6px; color: var(--color-sidebar-muted); font-weight: 500; font-size: 12px; letter-spacing: .06em; }
+.sidebar nav button, .open-player {
+  background: transparent; padding: 12px 15px; border: 0; color: inherit; gap: 13px;
+  display: flex; align-items: center; justify-content: flex-start; font-size: 15px; border-radius: 9px;
+}
+.sidebar nav button .icon, .open-player .icon { width: 20px; height: 20px; }
+.sidebar nav button:not(:disabled, [aria-current]):hover, .open-player:hover { background: #ffffff10; color: white; }
+.sidebar nav button[aria-current] { background: var(--color-sidebar-selected); color: white; font-weight: 600; box-shadow: 0 5px 16px #0f124436; }
+.open-player { margin-top: auto; font-size: 14px; background: #ffffff08; border: 1px solid #ffffff1a; }
+.open-player .icon:last-child { width: 15px; margin-left: auto; }
+.topbar {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px; height: 70px;
+  padding-inline: clamp(22px, 2.6vw, 46px); background: white; border-bottom: 1px solid var(--color-border);
+}
+.breadcrumbs { color: var(--color-muted); }
+.breadcrumbs span:last-child { color: var(--color-text); font-weight: 500; }
+.breadcrumbs .icon-button { margin-left: -6px; margin-right: 8px; }
+.breadcrumbs .icon-button .icon { width: 21px; height: 21px; }
+.breadcrumbs > .icon { width: 15px; color: #97a2b9; }
+.breadcrumbs .link-button { padding: 2px; }
+.account { min-width: 0; }
+.account-identity { display: grid; max-width: 15vw; line-height: 1.4; }
+.account-identity strong { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.account-identity small { font-size: 12px; color: var(--color-muted); }
+.account .icon-button { margin-left: 10px; }
+.mobile-brand, .mobile-player { display: none; }
+.content { margin: 0 auto; max-width: 1640px; padding: 28px clamp(22px, 2.6vw, 46px) 48px; }
+.page-heading { margin-bottom: 24px; }
+.page-heading > div:first-child { min-width: 0; }
+.page-heading p { margin: 6px 0 0; color: var(--color-muted); }
+.page-heading .primary { min-height: 42px; }
+.back-button { padding: 0; margin-bottom: 6px; color: var(--color-muted); }
+.task-feedback { position: fixed; right: 20px; bottom: 20px; max-width: calc(100vw - 40px); z-index: 3; }
+.task-feedback > * { display: flex; align-items: center; gap: 12px; padding: 10px 16px; border-radius: 10px; box-shadow: 0 4px 26px #15276026; }
+.task-feedback > span { background: #19233d; color: white; }
+.metrics { display: grid; gap: clamp(12px,1.4vw,24px); grid-template-columns: repeat(4, minmax(0,1fr)); margin-bottom: 24px; }
+.metric {
+  --tone: #5556e6; --tint: #eeeeff; gap: clamp(14px,1.3vw,24px); padding: 21px clamp(14px,1.7vw,32px);
+  text-align: left; justify-content: flex-start; color: #626e88; border: 1px solid var(--color-border);
+  border-radius: var(--radius-panel); box-shadow: var(--panel-shadow); font-weight: 500;
+}
+.metric.online { --tone: #09a581; --tint: #dff9f3; }
+.metric.offline { --tone: #808da8; --tint: #edf1f8; }
+.metric.pair { --tone: #ea8b18; --tint: #fff3dc; }
+.metric-icon { display: grid; place-items: center; width: 50px; height: 50px; border-radius: 14px; background: var(--tint); color: var(--tone); }
+.metric-icon .icon { width: 25px; height: 25px; }
+.metric strong { display: block; margin-top: 4px; font-size: 29px; line-height: 1.15; color: var(--color-text); }
+.metric[aria-pressed=true], .metric:not(:disabled):hover { border-color: var(--tone); box-shadow: inset 0 0 0 .5px var(--tone), var(--panel-shadow); background: white; }
+.row-title { overflow-wrap: anywhere; min-width: 0; }
+.row-title > span { min-width: 0; }
+.row-title > .icon { color: var(--color-muted); }
+.row-icon, .user-initial { flex: none; display: grid; place-items: center; width: 36px; height: 36px; border-radius: 10px; color: var(--color-primary); background: #eeefff; }
+.row-icon .icon { width: 19px; height: 19px; }
+.row-note, .user-identity small { display: block; margin-top: 1px; color: var(--color-muted); font-size: 12px; font-weight: 400; }
+.user-initial { border-radius: 50%; font-weight: 650; font-size: 16px; }
+.user-actions { justify-content: flex-end; gap: 5px; }
+.row-action .link-button { padding-inline: 5px; gap: 2px; }
+.row-action .icon { width: 15px; height: 15px; }
+.version { padding: 3px 8px; background: var(--color-subtle); color: #53617f; border-radius: 5px; font-weight: 600; font-size: 13px; }
+.view-switch { display: flex; align-items: center; padding: 2px; border-radius: 8px; background: #f0f2f8; }
+.view-switch [aria-pressed=true] { color: var(--color-primary); background: white; box-shadow: 0 1px 5px #1f285e17; border-radius: 6px; }
+.file-picker { position: relative; display: grid; place-items: center; gap: 8px; padding: 28px 16px; background: var(--color-hover); color: var(--color-primary); border: 1px dashed #9ba3eb; border-radius: 12px; }
+.file-picker .icon { width: 28px; height: 28px; }
+.file-picker input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+.file-picker:focus-within { outline: 3px solid var(--color-focus); outline-offset: 3px; }
+.select-assets { display: flex; gap: 10px; align-items: center; padding: 10px 22px; background: var(--color-subtle); color: var(--color-muted); font-size: 13px; }
+.asset-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(224px,100%),1fr)); list-style: none; gap: 18px; padding: 22px; margin: 0; }
+.asset-grid li { min-width: 0; position: relative; border: 1px solid var(--color-border); border-radius: 11px; }
+.asset-grid li:has(input):hover, .asset-grid .is-checked { background: #f6f7ff; border-color: var(--color-primary); }
+.asset-grid .is-checked { box-shadow: 0 0 0 1px var(--color-primary); }
+.asset-grid label:has(input) { cursor: pointer; }
+.asset-grid .thumb { width: 100%; aspect-ratio: 16/9; border-radius: 10px 10px 0 0; }
+.asset-grid .thumb :deep(img) { object-fit: contain; background: #eff2f8; }
+.asset-grid .thumb :deep(svg) { width: 40px; height: 40px; }
+.asset-grid input { position: absolute; top: 12px; left: 12px; box-shadow: 0 1px 6px #131c4466; }
+.asset-grid strong { display: block; padding: 12px 14px 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.asset-caption { display: flex; align-items: center; min-height: 35px; justify-content: space-between; color: var(--color-muted); padding: 0 6px 6px 14px; font-size: 13px; }
+.asset-caption .icon { height: 16px; }
+.load-more { display: flex; margin: 16px auto; }
+
+.terminal-meta { margin-top: 6px; }
+.pairing-message { display: flex; gap: 12px; align-items: center; justify-content: space-between; flex-wrap: wrap; padding: 18px 22px; background: #e8ebff; border: 1px solid #d5daff; color: #39399a; border-radius: 12px; margin-bottom: 20px; }
+.pairing-message strong { display: block; font: bold clamp(18px, 2vw, 26px) Consolas, monospace; letter-spacing: .1em; margin: 6px 0; overflow-wrap: anywhere; user-select: all; }
+.pairing-message small { font-size: 13px; }
+.terminal-playback { display: grid; grid-template-columns: minmax(0, 1.65fr) minmax(340px, 1fr); gap: 20px; align-items: start; }
 .details { display: grid; grid-template-columns: minmax(6rem,auto) 1fr; gap: .55rem 1rem; }
 .details dd { margin: 0; overflow-wrap: anywhere; }
-.login-screen { min-height: 100vh; display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr); align-items: center; gap: 2rem; max-width: 1050px; margin: auto; padding: 24px; }
-.login-intro { background: var(--color-sidebar); color: var(--color-sidebar-text); border-radius: 16px; padding: clamp(24px,5vw,55px); }
-.login-intro h1 { margin: 2rem 0 .75rem; }
-.login-intro p { color: var(--color-sidebar-muted); }
-.login-card { margin: 0; }
-.login-card input { width: 100%; }
-.login-card a { display: block; margin-top: 1rem; }
-@media(max-width: 690px) {
-  .workspace, .login-screen { grid-template-columns: 1fr; }
-  .sidebar { gap: .75rem; padding: 16px; }
-  .sidebar nav { display: flex; flex-wrap: wrap; }
-  .login-screen { align-content: center; }
-}
-
-.sidebar nav button { display: flex; align-items: center; gap: .7rem; padding: .75rem; }
-.sidebar nav button:hover { background: var(--color-sidebar-hover); }
-.sidebar nav button[aria-current] { color: var(--color-sidebar-text); background: var(--color-sidebar-selected); }
-.nav-icon { width: 1.2rem; color: var(--color-accent); text-align: center; }
-.content { min-width: 0; padding-top: 2rem; }
-.topbar { margin-bottom: 1.6rem; padding-bottom: 1.15rem; border-bottom: 1px solid var(--color-border); }
-.account { display: flex; align-items: center; justify-content: space-between; gap: .5rem; padding-top: .9rem; margin-top: auto; border-top: 1px solid var(--color-muted); font-size: .875rem; }
-.account-identity { display: grid; gap: .3rem; min-width: 0; overflow-wrap: anywhere; }
-.account-identity small { color: var(--color-sidebar-muted); }
-.account button { flex: none; padding: .4rem .6rem; border-color: var(--color-muted); background: transparent; color: var(--color-sidebar-text); }
-.account button:not(:disabled):hover { background: var(--color-sidebar-selected); }
-.pair-form, .terminal-meta, .terminal-actions, .preview-caption {
-  display: flex; align-items: center; gap: .75rem; flex-wrap: wrap;
-}
-.pair-form { align-items: end; margin: var(--space-4) 0; }
-.pair-form input { margin-bottom: 0; }
-.back-button { margin-bottom: .75rem; }
-.terminal-heading { padding-bottom: var(--space-4); border-bottom: 1px solid var(--color-border); }
-.terminal-identity { min-width: 0; overflow-wrap: anywhere; }
-.terminal-meta { margin-top: var(--space-1); }
-.terminal-playback {
-  display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
-  gap: var(--space-4); margin-top: var(--space-4); align-items: start;
-}
-.terminal-preview, .terminal-history {
-  min-width: 0; padding: var(--space-4); border: 1px solid var(--color-border);
-  border-radius: var(--radius-control); background: var(--color-surface);
-}
+.preview-caption { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
 .preview-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); }
 .terminal-rotation {
   display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2);
@@ -1414,7 +1562,7 @@ const publishHint = computed(() => {
 .preview-stage {
   position: relative; display: grid; place-items: center; padding: var(--space-3);
   margin-top: var(--space-3); border-radius: var(--radius-control);
-  background: var(--color-subtle); height: clamp(14rem, 52vh, 34rem);
+  background: #131b34; height: clamp(14rem, 52vh, 34rem);
   container-type: size;
 }
 .preview-screen {
@@ -1429,7 +1577,7 @@ const publishHint = computed(() => {
 }
 .preview-screen.quarter-turn .preview-media { width: 100cqh; height: 100cqw; }
 .preview-media.is-loading { opacity: 0; pointer-events: none; }
-.preview-message { position: absolute; inset: 0; display: grid; place-items: center; margin: 0; padding: var(--space-3); color: var(--color-muted); text-align: center; }
+.preview-message { position: absolute; inset: 0; display: grid; place-items: center; align-content: center; gap: 15px; margin: 0; padding: var(--space-3); color: #c4cce1; text-align: center; }
 .preview-caption { justify-content: space-between; margin-top: var(--space-3); font-size: var(--text-small); overflow-wrap: anywhere; }
 .preview-issue { margin: var(--space-2) 0 0; font-size: var(--text-small); color: var(--color-muted); }
 .terminal-history h3 { margin: 0; font-size: var(--text-body); }
@@ -1440,29 +1588,33 @@ const publishHint = computed(() => {
 }
 .terminal-events-table thead th { position: sticky; top: 0; }
 .terminal-events-table .empty-state { text-align: center; }
-.compose-save, .publish-fields, .batch-actions { display: flex; align-items: center; gap: .75rem; flex-wrap: wrap; }
-.queue-title small { color: var(--color-muted); font-size: .82rem; }
-.batch-hours { display: flex; align-items: center; gap: var(--space-2); }
+.preview-message .icon { width: 40px; height: 40px; color: #8d99c5; }
+.terminal-events-table th, .terminal-events-table td { min-width: 48px; padding: 12px 9px; font-size: 13px; }
+.terminal-events-table th:first-child { min-width: 95px; }
+.terminal-events-table th:last-child { min-width: 74px; }
+.terminal-rotation { margin: 6px 0; }
+.terminal-rotation button { color: var(--color-primary); }
+.editor-layout { display: grid; align-items: start; gap: 20px; grid-template-columns: minmax(0, 1fr); }
+.editor-layout.can-publish { grid-template-columns: minmax(0,1.55fr) minmax(365px,1fr); }
+.compose-layout h2 .icon { margin-right: 5px; width: 21px; height: 21px; color: var(--color-primary); vertical-align: -4px; }
+.compose-save, .publish-fields, .batch-actions, .program-settings, .create-program-form { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.create-program { max-width: 680px; }
+.create-program-form { margin-top: 24px; align-items: flex-end; }
+.create-program-form label { flex: 1 1 240px; }
+.create-program-form input { width: 100%; margin-bottom: 0; }
+.program-settings { justify-content: space-between; margin-block: 20px; padding: 14px; background: var(--color-subtle); border-radius: 9px; }
+.compose-loop, .batch-hours { display: flex; align-items: center; gap: 8px; }
 .batch-hours input { width: 5.25rem; margin: 0; }
-.queue-title { display: grid; gap: .2rem; min-width: 0; overflow-wrap: anywhere; }
-.create-program-form { display: flex; align-items: end; flex-wrap: wrap; gap: .75rem; }
-.create-program-form input { margin-bottom: 0; }
-.program-settings { min-width: 0; margin: 1rem 0; padding: .65rem .9rem .8rem; border: 1px solid var(--color-border); border-radius: var(--radius-control); background: var(--color-subtle); }
-.program-settings legend { padding: 0 .3rem; font-size: .9rem; font-weight: 600; }
-.program-settings-fields { display: flex; align-items: end; flex-wrap: wrap; gap: .65rem 1.2rem; font-size: .875rem; }
-.validity-field input { margin-bottom: 0; }
-.compose-loop { display: flex; align-items: center; padding: .55rem 0; gap: .35rem; }
-.compose-loop input { accent-color: var(--color-primary); }
-.queue { border: 1px solid var(--color-border); border-radius: var(--radius-control); overflow: hidden; }
-.queue-heading { padding: .75rem 1rem; background: var(--color-subtle); }
+.queue-heading { padding-block: 0 15px; }
 .queue-list { margin: 0; padding: 0; list-style: none; }
-.queue-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; gap: .8rem; align-items: center; padding: .7rem 1rem; border-top: 1px solid var(--color-border); }
-.queue-index { display: grid; place-items: center; min-width: 1.65rem; height: 1.65rem; border-radius: 6px; background: var(--color-subtle); color: var(--color-muted); font: 600 .8rem system-ui; }
+.queue-row { display: grid; grid-template-columns: auto auto minmax(0, 1fr) auto auto; gap: .65rem; align-items: center; padding: 14px 0; border-top: 1px solid var(--color-border); }
+.queue-index { color: var(--color-muted); min-width: 14px; }
+.queue-title { display: grid; gap: .2rem; min-width: 0; overflow-wrap: anywhere; }
+.queue-title small { color: var(--color-muted); font-size: 13px; }
 .queue-actions, .queue-duration { display: flex; gap: .35rem; align-items: center; }
-.queue-actions button { padding: .35rem .5rem; }
-.queue-duration input { width: 4.65rem; margin: 0; }
-.queue-empty { display: grid; place-items: center; gap: .6rem; padding: 2.25rem 1rem; text-align: center; color: var(--color-muted); }
-.batch-picker { padding: .85rem 1rem; background: var(--color-subtle); border-top: 1px solid var(--color-border); }
+.queue-actions button { padding: .3rem .45rem; min-width: 32px; min-height: 34px; }
+.queue-duration input { width: 4.65rem; margin: 0; padding: 6px; min-height: 34px; }
+.batch-picker { padding: 14px; background: var(--color-hover); border-radius: 10px; margin-bottom: 14px; }
 .batch-picker h4 { margin: 0 0 .55rem; font-size: .9rem; }
 .checklist { list-style: none; margin: 0; padding: 0; }
 .checklist { max-height: 17rem; overflow: auto; border: 1px solid var(--color-border); border-radius: var(--radius-control); background: var(--color-surface); }
@@ -1472,44 +1624,91 @@ const publishHint = computed(() => {
 .checklist small { color: var(--color-muted); }
 .checklist label:has(input:disabled) { background: var(--color-subtle); color: var(--color-muted); }
 .batch-actions { justify-content: flex-end; margin-top: .65rem; }
-.target-picker { margin-top: .75rem; border: 1px solid var(--color-border); border-radius: var(--radius-control); }
-.assigned-list { margin: var(--space-3) 0; }
-.assigned-list table { table-layout: fixed; }
-.assigned-list thead th:first-child { width: 44%; }
-.assigned-list thead th:last-child { width: 17%; }
-.assigned-list .assigned-empty { padding: 1rem .75rem; text-align: center; color: var(--color-muted); }
-.assigned-list button { padding: .3rem .5rem; }
-.queue p[role=alert] { padding: 0 1rem; }
-.publish-fields { align-items: end; margin-top: .9rem; }
-.publish-note, .publish-result { margin: .75rem 0 0; }
-.publish-result { color: var(--color-primary); font-weight: 600; }
-.users-heading { margin-bottom: 1rem; }
-.users-heading h2 { margin-bottom: .15rem; }
-.user-identity, .user-actions { display: flex; align-items: center; gap: .5rem; }
-.user-initial { display: grid; place-items: center; flex: none; width: 2rem; height: 2rem; border-radius: var(--radius-control); background: var(--color-positive-bg); color: var(--color-primary); }
-.user-identity small { display: block; margin-top: .2rem; color: var(--color-muted); font-weight: 400; }
-.user-actions { flex-wrap: wrap; }
-.user-actions button { padding: .35rem .55rem; }
-.assets-heading { margin-bottom: var(--space-4); }
-.asset-actions { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2); }
-.load-more { margin-top: var(--space-3); }
-@media(max-width: 540px) {
-  .user-initial { display: none; }
-  .user-actions { gap: .28rem; }
-  .user-actions button { padding: .3rem; }
-  .assigned-list thead th:first-child { width: 37%; }
-  .assigned-list thead th:last-child { width: 20%; }
-  .assigned-list button { padding: .25rem .35rem; }
+.checklist label:has(input:checked) { background: var(--color-hover); }
+.checklist label:has(input:enabled) { cursor: pointer; }
+.assigned-list, .target-picker { margin-top: 18px; }
+.assigned-list th, .assigned-list td { padding: 10px 8px; }
+.assigned-list th:first-child { min-width: 112px; }
+.assigned-list small { display: block; font-size: 12px; font-weight: 400; }
+.assigned-list tr > :last-child { white-space: nowrap; text-align: right; }
+.assigned-empty { text-align: center; padding: 32px 12px; background: var(--color-subtle); border-radius: 10px; color: var(--color-muted); }
+.publish-fields { align-items: end; margin-top: 20px; }
+.publish-fields input { margin-bottom: 0; width: 100%; }
+.publish-fields label { flex: 1 1 130px; }
+.publish-fields button { flex: 1 1 auto; }
+.publish-note, .publish-result { margin: 12px 0 0; }
+.publish-result { color: var(--color-positive); font-weight: 600; }
+@media (min-width: 1051px) {
+  .collapsed { --side-width: 78px; }
+  .collapsed .sidebar { padding-inline: 14px; }
+  .collapsed .sidebar :is(span, small), .collapsed .open-player .icon:last-child { display: none; }
+  .collapsed .sidebar nav { margin-top: 28px; }
+  .collapsed .open-player { justify-content: center; }
+}
+@media (max-width: 1190px) {
+  .editor-layout.can-publish { grid-template-columns: minmax(0,1fr); }
+  .metric { gap: 10px; padding: 17px 12px; }
+  .metric-icon { width: 40px; height: 40px; border-radius: 12px; }
+  .metric strong { font-size: 25px; }
+}
+@media (max-width: 1050px) {
+  .workspace { grid-template-columns: minmax(0,1fr); grid-template-rows: auto auto 1fr; }
+  .workspace-main { display: contents; }
+  .sidebar { position: static; grid-row: 2; height: auto; padding: 6px 16px 12px; background: white; border-bottom: 1px solid var(--color-border); }
+  .topbar { grid-row: 1; height: 62px; padding: 0 17px; border: 0; }
+  .sidebar .brand, .sidebar small, .open-player, .breadcrumbs { display: none; }
+  .sidebar nav { display: flex; max-width: 640px; width: 100%; padding: 0; gap: 4px; }
+  .sidebar nav button { flex: 1; padding: 9px 0; justify-content: center; gap: 6px; color: var(--color-muted); font-size: 14px; }
+  .sidebar nav button:not(:disabled, [aria-current]):hover { background: var(--color-subtle); color: var(--color-primary); }
+  .sidebar nav button[aria-current] { background: var(--color-primary); color: white; box-shadow: none; }
+  .mobile-brand, .mobile-player { display: flex; }
+  .mobile-brand { font-size: 17px; font-weight: 700; gap: 8px; }
+  .mobile-brand svg { width: 32px; }
+  .mobile-player { padding: 8px; color: var(--color-muted); }
+  .mobile-player .icon { width: 20px; height: 20px; }
+  .account { gap: 6px; }
+  .account .icon-button { margin-left: 0; }
+  .account-identity { max-width: 18vw; font-size: 13px; }
+  .account .user-initial { width: 32px; height: 32px; }
+  .content { width: 100%; padding: 22px 18px 40px; min-width: 0; }
+}
+@media (max-width: 840px), (min-width: 1051px) and (max-width: 1150px) {
+  .row-icon { display: none; }
+}
+@media (max-width: 660px) {
+  .sidebar nav button { flex-direction: column; font-size: 12px; white-space: nowrap; gap: 4px; padding: 7px 0; }
+  .account .user-initial { display: none; }
+  .page-heading { margin-bottom: 18px; }
+  .page-heading p { display: none; }
+  .page-heading .primary { min-height: 40px; padding-inline: 12px; }
+  .metrics { grid-template-columns: repeat(2, minmax(0,1fr)); gap: 10px; margin-bottom: 16px; }
+  .metric { padding: 13px; font-size: 13px; gap: 12px; }
+  .metric-icon .icon { width: 21px; height: 21px; }
+  .metric strong { font-size: 22px; margin-top: 1px; }
+  .row-title { gap: 7px; }
+  .asset-grid { grid-template-columns: repeat(2, minmax(0,1fr)); gap: 10px; padding: 14px; }
+  .asset-grid strong { font-size: 13px; padding: 9px 9px 0; }
+  .asset-caption { font-size: 11px; padding: 0 2px 3px 9px; }
+  .user-identity .user-initial { display: none; }
+  .user-actions { gap: 1px; font-size: 13px; }
+  .user-actions .link-button { padding-inline: 4px; }
+  .queue-row { grid-template-columns: auto auto minmax(0, 1fr); }
+  .queue-duration, .queue-row > .muted { grid-column: 1 / 3; }
+  .queue-actions { grid-column: 3; justify-content: flex-end; }
+  .queue-actions button { padding: 5px; }
   .checklist label { grid-template-columns: auto minmax(0, 1fr); }
   .checklist small { grid-column: 2; }
-  .queue-row { grid-template-columns: auto minmax(0, 1fr); }
-  .queue-duration, .queue-row > .compose-muted { grid-column: 2; }
-  .queue-actions { grid-column: 2; }
+  .preview-stage { height: min(60vw, 40vh); }
+  .terminal-history, .terminal-preview { padding: 14px; }
 }
-@media(max-width: 900px) {
-}
-@media(max-width: 690px) {
-  .workspace { grid-template-columns: minmax(0, 1fr); }
-  .sidebar { position: static; height: auto; }
+@media (max-width: 380px) {
+  .mobile-brand { font-size: 15px; }
+  .topbar { padding: 0 12px; }
+  .sidebar { padding-inline: 10px; }
+  .content { padding-inline: 10px; }
+  .metric { padding: 11px; gap: 8px; }
+  .queue-row { gap: 7px; }
+  .queue-row .thumb { width: 50px; }
+  .queue-actions { gap: 3px; }
 }
 </style>

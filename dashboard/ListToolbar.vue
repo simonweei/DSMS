@@ -1,5 +1,9 @@
 <script setup lang="ts">
+import Icon from './Icon.vue'
+
 defineProps<{
+  title: string
+  titleId: string
   searchLabel: string
   filterLabel: string
   options: { value: string; label: string }[]
@@ -15,11 +19,15 @@ const filter = defineModel<string>('filter', { required: true })
 
 <template>
   <div class="list-toolbar">
-    <input v-model="query" type="search" :aria-label="searchLabel" :placeholder="searchLabel" maxlength="100" :disabled="busy">
+    <h2 :id="titleId">{{ title }}<span class="list-count" aria-live="polite" :aria-label="'当前显示 ' + count + ' 项'">{{ count }}</span></h2>
+    <div class="search-field">
+      <Icon name="search" />
+      <input v-model="query" type="search" :aria-label="searchLabel" :title="searchLabel" :placeholder="searchLabel" maxlength="100" :disabled="busy">
+    </div>
     <select v-model="filter" :aria-label="filterLabel" :disabled="busy">
       <option v-for="item in options" :key="item.value" :value="item.value">{{ item.label }}</option>
     </select>
-    <span class="muted list-count">当前显示 {{ count }} 项</span>
+    <slot name="tools" />
   </div>
   <div v-if="selected" class="list-batch">
     <strong>已选 {{ selected }} 项</strong>
