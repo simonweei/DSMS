@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"net/http"
 	"net/url"
@@ -22,12 +23,24 @@ func uploadName(encoded string) (string, error) {
 	return name, nil
 }
 
-func (s service) saveAsset(ctx context.Context, digest, mime, name string, body []byte, size int64) error {
+func (s service) saveUpload(ctx context.Context, actor userAccount, digest, mime, name string, body []byte, size int64) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	if err := writeAsset(ctx, tx, digest, mime, name, body, size); err != nil {
+		return err
+	}
+	details := operationDetails{Assets: []draftItem{{playlistItem: playlistItem{Digest: digest}, Name: name, MIME: mime}}}
+	if err := recordOperation(ctx, tx, actor, opUpload, details); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func writeAsset(ctx context.Context, tx *sql.Tx, digest, mime, name string, body []byte, size int64) error {
+	var err error
 	if _, err = tx.ExecContext(ctx, "INSERT INTO assets VALUES (?,?,?) ON CONFLICT DO NOTHING", digest, mime, body); err != nil {
 		return err
 	}
@@ -47,14 +60,13 @@ func (s service) saveAsset(ctx context.Context, digest, mime, name string, body 
 		digest, name, time.Now().UnixMilli()); err != nil {
 		return err
 	}
-	if _, err = tx.ExecContext(ctx, "DELETE FROM asset_library_removals WHERE digest=?", digest); err != nil {
-		return err
-	}
-	return tx.Commit()
+	_, err = tx.ExecContext(ctx, "DELETE FROM asset_library_removals WHERE digest=?", digest)
+	return err
 }
 
 func (s service) removeAsset(w http.ResponseWriter, r *http.Request) {
-	if !s.requirePermission(w, r, editPrograms) {
+	user, ok := s.authorizedAccount(w, r, editPrograms)
+	if !ok {
 		return
 	}
 	digest := r.PathValue("digest")
@@ -62,9 +74,33 @@ func (s service) removeAsset(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	if _, err := s.db.ExecContext(r.Context(), `
+	ctx := r.Context()
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		http.Error(w, "无法从素材库移除素材", 503)
+		return
+	}
+	defer tx.Rollback()
+	result, err := tx.ExecContext(ctx, `
   INSERT INTO asset_library_removals(digest)
-  SELECT digest FROM assets WHERE digest=? ON CONFLICT(digest) DO NOTHING`, digest); err != nil {
+  SELECT digest FROM assets WHERE digest=? ON CONFLICT(digest) DO NOTHING`, digest)
+	if err == nil {
+		var changed int64
+		changed, err = result.RowsAffected()
+		if err == nil && changed > 0 {
+			asset := draftItem{playlistItem: playlistItem{Digest: digest}}
+			err = tx.QueryRowContext(ctx, `
+				SELECT COALESCE(l.name,''),a.mime FROM assets a LEFT JOIN asset_labels l USING(digest)
+				WHERE a.digest=?`, digest).Scan(&asset.Name, &asset.MIME)
+			if err == nil {
+				err = recordOperation(ctx, tx, user, opRemove, operationDetails{Assets: []draftItem{asset}})
+			}
+		}
+	}
+	if err == nil {
+		err = tx.Commit()
+	}
+	if err != nil {
 		http.Error(w, "无法从素材库移除素材", 503)
 		return
 	}

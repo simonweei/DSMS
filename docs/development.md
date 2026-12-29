@@ -13,16 +13,34 @@ $env:SIGNAGE_ADMIN_PASSWORD = 'local-example-change-me'
 go run .
 ~~~
 
-另开 PowerShell，在 dashboard 执行 npm ci 和 npm run dev。生产构建使用 npm run build，并将 SIGNAGE_DASHBOARD 指向 dist。服务监听本地回环地址，默认端口 8080，可用 SIGNAGE_PORT 指定。在 Android 工程使用 JDK 21、Gradle 9.7.1 和 Android SDK API 37 执行 gradle :app:assembleDebug。Windows 如遇中文路径限制，将 players/android 复制至英文路径再编译。
+另开 PowerShell，在 dashboard 执行 npm ci。管理端使用 npm run dev，浏览器播放器可使用 npm run dev:player。生产构建执行 npm run build，将 SIGNAGE_DASHBOARD 和 SIGNAGE_PLAYER 分别指向 dist/admin 和 dist/player。两个 HTTP 监听均绑定回环地址，管理端默认 8080（SIGNAGE_PORT），终端默认 8090（SIGNAGE_PLAYER_PORT）。对局域网提供服务时只转发终端监听。在 Android 工程使用 JDK 21、Gradle 9.7.1 和 Android SDK API 37 执行 gradle :app:assembleDebug。Windows 如遇中文路径限制，将 players/android 复制至英文路径再编译。
+
+## 终端版本发布
+
+每次推送 `main`，GitHub Actions 从同一个提交构建两个播放器。版本号为 `0.N`，其中 `N` 为该工作流的运行序号加 11。Android 使用 `N` 作为 `versionCode`，两个播放器都向管理端回报 `0.N`。重跑同一工作流保留版本号。
+
+构建和检查通过后，工作流发布 `terminal-v0.N`。Release 提供 `android-player.apk`、解压后可作为 `SIGNAGE_PLAYER` 目录的 `browser-player.zip`，以及记录提交号、版本号、APK 类型和文件 SHA-256 的 `version.json`。如需配套的服务端和管理端，从同一个标签构建。将浏览器包部署到终端服务后，已打开的播放器需联网重新载入。
+
+仓库未配置签名时会发布带调试 APK 的预发行版，签名由当前构建环境生成，仅供测试。持续覆盖安装需要使用与设备现有应用一致的签名，并选择更高的版本号。使用正式签名时，在仓库的 Actions Secrets 设置以下四项。全部设置后，工作流生成要求 HTTPS 的正式 APK。
+
+- `SIGNAGE_ANDROID_KEYSTORE_BASE64` 保存签名库文件的 Base64 内容
+- `SIGNAGE_ANDROID_STORE_PASSWORD` 保存签名库密码
+- `SIGNAGE_ANDROID_KEY_ALIAS` 保存密钥别名
+- `SIGNAGE_ANDROID_KEY_PASSWORD` 保存密钥密码
+
+工作流负责生成和发布。设备安装 APK 和 Web 部署由现场运维流程执行。
 
 ## 现有 WSL 服务
 
-Windows 本机管理地址是 http://127.0.0.1:8080/admin/。局域网浏览器终端访问 http://192.168.0.102:8081/admin/?view=player。Android 0.7 在设置填写 http://192.168.0.102:8081 和一次性配对码。调试 APK 支持 HTTP，正式 Android 构建要求 HTTPS。
+WSL 分离入口使用 8080 作为终端监听。Windows 局域网地址的 8081 需通过端口转发指向 `127.0.0.1:8080`。用 `Get-NetIPAddress -AddressFamily IPv4` 和 `netsh interface portproxy show v4tov4` 核对当前地址和转发。如果 DHCP 地址变更，更新转发需要 Windows 管理员权限。浏览器终端访问当前局域网地址的 `:8081/player/`，Android 在设置填写该地址的 `:8081` 和一次性配对码。
+
+Windows 本机管理使用 http://127.0.0.1:8090/admin/。终端入口提供播放器、健康检查和设备接口，请求管理页面或管理接口会返回 404。更换地址端口或协议会改变浏览器的存储来源，需重新配对。同一来源从旧书签改用 /player/ 可以继续使用原凭据。调试 APK 支持 HTTP，正式 Android 构建要求 HTTPS。
 
 ~~~powershell
 wsl.exe -d Ubuntu -- systemctl --user status signage-wsl.service
 wsl.exe -d Ubuntu -- journalctl --user -u signage-wsl.service -n 30
 curl.exe -fsS http://127.0.0.1:8080/health
+curl.exe -fsS http://127.0.0.1:8090/health
 ~~~
 
 数据目录为 ~/.local/share/signage-wsl/data/。首次启动从同级 service.env 初始化管理员，密码至少 6 个字符。用户和密码摘要保存到 SQLite。下面可复制初始密码。通过后台重置后以新密码为准。
@@ -40,7 +58,32 @@ wsl.exe -d Ubuntu -- bash -c 'sed -n "s/^SIGNAGE_ADMIN_PASSWORD=//p" ~/.local/sh
 3. 在素材管理上传图片或 MP4，默认以网格预览，切换列表可查看上传时间。节目详情可设置顺序、图片时长和整组循环。移除素材只会将它从素材库和候选列表隐藏，已有节目及发布仍可使用。同一文件重新上传后会恢复显示，并使用本次上传的文件名。旧素材缺少原始文件名时，列表会用历史名称和摘要标识。
 4. 在发布管理打开节目详情，在节目素材列表批量添加已上传素材并保存草稿。在发布终端列表勾选并添加已配对终端，再批量发布。每台终端只能分配给一个节目，移除后可加入其他节目。移除分配后，已下发内容仍按原有效期播放。发布读取已保存的草稿版本，为每台终端生成独立的历史版本。
 5. Android 在全部素材校验完成后激活节目，未过期的节目可离线播放。浏览器持久缓存及断网重开需要 localhost 或受信任的 HTTPS。局域网 HTTP 下浏览器支持在线配对和播放。播出记录在客户端暂存并按事件 ID 补传。
-6. Android 播放中轻触画面或按遥控器确认键显示底栏，进入「设置」或选择「收起」。浏览器播放器全屏播放时自动收起顶栏，移动鼠标、轻触画面或按 Tab 可唤回。
+6. Android 0.9 播放中长按画面或长按遥控器确认键可打开连接设置。浏览器播放中点击画面或按 F2 可打开操作栏，点击「收起」或按 Esc 可关闭。正常播放时，两种终端均隐藏设置和版本信息，版本仍可在管理端终端详情查看。
+7. 管理员可在已配对终端详情点击「停播」。状态区显示该终端是否已回报切换到保底画面。终端列表可筛选「停播待确认」和「已停播」。发起停播的账号也可以点击「恢复播放」，确认当前分配的节目和有效期后发布。停播期间，普通或批量发布会跳过锁定终端，直接请求发布会被服务端拒绝。
+8. 管理员可进入「操作日志」，按操作类型筛选，按账号、素材名、节目或终端搜索。日志记录发布、停播、恢复、上传或移除素材、分配或移除终端以及吊销终端凭据。发布和恢复记录保留当时的节目版本、素材顺序、文件摘要、逐屏下发版本和有效期。
+
+## 逐屏排期
+
+在「终端管理 → 终端详情 → 逐屏排期」查看未来 24 小时已发布的节目和保底时段。点击「编辑排期」可编排 1–12 个一次性时段。管理端按浏览器时区输入和显示日期，服务端存储绝对时间。跨午夜时选择次日的结束日期。相邻时段可以首尾相接，重叠时预览提示冲突，服务端拒绝发布。
+
+每次发布为所选节目保存逐屏版本快照，并替换该屏的时间线。空档和最后一段到期后显示保底。直接发布节目或停播后从终端详情恢复会签发更高版本并取代原排期。停播锁优先，已离线终端继续执行最后收到的有效清单，直到重连或时段到期。
+
+播放器通过 `GET /api/v1/device/manifest?schedule=1` 取得整份排期，验证全部仍有效时段的素材后保存。管理端收到整份排期的缓存版本回报后显示「终端已缓存全部有效时段」。浏览器持久缓存要求 localhost 或受信任的 HTTPS。部署时同步更新管理端、服务端和播放器。Android 使用 0.11 或以上，已打开的浏览器播放器需要联网重新载入。排期依赖终端系统时间，现场应保持时钟同步。
+
+两屏验收时，A 屏添加结束于午夜的节目，再添加从午夜开始的节目。B 屏发布有明确结束时间的公告。先记录两屏缓存确认与首帧，再断网重开两端。核对 A 屏换片、B 屏到期保底，重连后在终端详情核对 A 屏新节目的首帧和 B 屏播出记录。
+
+隔离环境使用两个独立的浏览器终端验收。通过管理端预览冲突并分别发布，断开两个终端的网络后重开，以模拟终端时钟跨午夜和公告截止，再验证到期后重开仍显示保底。重连后确认 A 屏新首帧和两屏播出事件已回传。Android 0.11 调试包已构建，实体屏验收待现场进行。
+
+## 停播与恢复协议
+
+- 部署这项功能时同步更新服务端、管理端和播放器。Android 从 0.8 开始处理停播指令。已打开的浏览器播放器需重新载入。旧播放器可能继续播放已缓存的节目。
+- `POST /api/v1/devices/{id}/stop` 保存停播锁，重复操作返回当前 `stop_id`。设备的清单查询返回 `stopped`、`stop_id` 和 `revision_floor`。锁定期间素材下载接口返回 404，其他设备的授权不受影响。
+- 播放器把停播指令写入离线清单槽位，切到内置画面后以 `idle` 和 `details.stop_id` 回报。后台保留首次确认时间，供等待重连时对账。断网期间只能继续执行已收到的有效期和停播指令。
+- `POST /api/v1/devices/{id}/resume` 接受 `stop_id`、`program_id`、`version` 和 `valid_until`。服务器检查管理权限、停播指令、分配与版本，同一事务内解除锁定、签发更高版本并写入操作日志。客户端收到新版本并校验素材后恢复播放。
+
+## 操作日志
+
+管理端通过 `GET /api/v1/operations` 读取记录，仅管理员可访问。可传入 `action`、`q` 和上一页返回的 `next` 作为 `before`。业务写入与日志在同一个 SQLite 事务提交。日志从部署后开始记录成功操作，历史发布保留原有版本和播出记录。
 
 ## 素材缩略图
 

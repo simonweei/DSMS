@@ -133,20 +133,25 @@ func (s service) sessionAccount(r *http.Request) (userAccount, error) {
 }
 
 func (s service) requirePermission(w http.ResponseWriter, r *http.Request, action permission) bool {
+	_, ok := s.authorizedAccount(w, r, action)
+	return ok
+}
+
+func (s service) authorizedAccount(w http.ResponseWriter, r *http.Request, action permission) (userAccount, bool) {
 	w.Header().Set("Cache-Control", "no-store")
 	if r.Method != "GET" && r.Method != "HEAD" && !sameOrigin(r) {
 		http.Error(w, "invalid origin", 403)
-		return false
+		return userAccount{}, false
 	}
 	user, err := s.sessionAccount(r)
 	if !writeSessionError(w, err) {
-		return false
+		return userAccount{}, false
 	}
 	if !allowed(user.Role, action) {
 		http.Error(w, "此账号没有该操作权限", 403)
-		return false
+		return userAccount{}, false
 	}
-	return true
+	return user, true
 }
 
 func writeSessionError(w http.ResponseWriter, err error) bool {

@@ -40,7 +40,7 @@ const reveal = ref(false)
         <p v-if="error" role="alert">{{ error }}</p>
         <button class="primary" type="submit" :disabled="busy">{{ busy ? '正在登录…' : '登录' }}<Icon name="arrow" /></button>
       </template>
-      <a href="?view=player"><Icon name="player" /> 打开浏览器播放器 <Icon name="external" /></a>
+      <a href="/player/" rel="noreferrer"><Icon name="player" /> 打开浏览器播放器 <Icon name="external" /></a>
     </form>
   </main>
 </template>

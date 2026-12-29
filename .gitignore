@@ -5,3 +5,7 @@ dashboard/dist/
 players/android/.gradle/
 players/android/**/build/
 players/android/local.properties
+.env
+.env.*
+*.jks
+*.keystore

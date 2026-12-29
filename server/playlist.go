@@ -34,6 +34,13 @@ func writePlaylist(ctx context.Context, tx *sql.Tx, items []playlistItem, loop b
 	if !available {
 		return 0, fmt.Errorf("%w: target device is not paired", errInvalidPlaylist)
 	}
+	var stopped bool
+	if err = tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM device_stops WHERE device_id=? AND resumed_at IS NULL)", deviceID).Scan(&stopped); err != nil {
+		return 0, err
+	}
+	if stopped {
+		return 0, errDeviceStopped
+	}
 	var revision int64
 	err = tx.QueryRowContext(ctx, "INSERT INTO releases(digest,expires) VALUES (?,?) RETURNING revision",
 		items[0].Digest, expires.UTC().Format(time.RFC3339Nano)).Scan(&revision)

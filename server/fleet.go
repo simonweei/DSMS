@@ -99,13 +99,14 @@ func (s service) listDevices(w http.ResponseWriter, r *http.Request) {
  SELECT d.id,d.name,d.platform,
  CASE WHEN d.revoked=1 THEN 'revoked' WHEN d.token_hash IS NOT NULL THEN 'paired'
  WHEN d.pair_expires>? THEN 'pending' ELSE 'expired' END,
- COALESCE((SELECT max(revision) FROM device_releases WHERE device_id=d.id),0),
+ `+currentTargetSQL+`,
  COALESCE(st.received_at,0), COALESCE(t.program_id,0), COALESCE(p.name,''),
- COALESCE(v.rotation,0),
+ COALESCE(v.rotation,0),COALESCE(ds.id,0),ds.confirmed_at IS NOT NULL,
  COALESCE(json_extract(NULLIF(st.details,''),'$.width'),0),
  COALESCE(json_extract(NULLIF(st.details,''),'$.height'),0)
  FROM fleet_devices d LEFT JOIN fleet_status st ON st.device_id=d.id
  LEFT JOIN device_display v ON v.device_id=d.id
+ LEFT JOIN device_stops ds ON ds.device_id=d.id AND ds.resumed_at IS NULL
  LEFT JOIN program_targets t ON t.device_id=d.id LEFT JOIN program_drafts p ON p.id=t.program_id
  ORDER BY d.id DESC LIMIT 500`, time.Now().Unix())
 	if err != nil {
@@ -114,23 +115,25 @@ func (s service) listDevices(w http.ResponseWriter, r *http.Request) {
 	}
 	defer rows.Close()
 	type device struct {
-		ID          int64  `json:"id"`
-		Name        string `json:"name"`
-		Platform    string `json:"platform"`
-		State       string `json:"state"`
-		Target      int64  `json:"target_revision"`
-		Seen        int64  `json:"last_seen"`
-		ProgramID   int64  `json:"program_id"`
-		ProgramName string `json:"program_name"`
-		Rotation    int    `json:"rotation"`
-		Width       int    `json:"effective_width"`
-		Height      int    `json:"effective_height"`
+		ID            int64  `json:"id"`
+		Name          string `json:"name"`
+		Platform      string `json:"platform"`
+		State         string `json:"state"`
+		Target        int64  `json:"target_revision"`
+		Seen          int64  `json:"last_seen"`
+		ProgramID     int64  `json:"program_id"`
+		ProgramName   string `json:"program_name"`
+		Rotation      int    `json:"rotation"`
+		StopID        int64  `json:"stop_id,omitempty"`
+		StopConfirmed bool   `json:"stop_confirmed,omitempty"`
+		Width         int    `json:"effective_width"`
+		Height        int    `json:"effective_height"`
 	}
 	items := make([]device, 0)
 	for rows.Next() {
 		var item device
 		if rows.Scan(&item.ID, &item.Name, &item.Platform, &item.State, &item.Target, &item.Seen,
-			&item.ProgramID, &item.ProgramName, &item.Rotation, &item.Width, &item.Height) != nil {
+			&item.ProgramID, &item.ProgramName, &item.Rotation, &item.StopID, &item.StopConfirmed, &item.Width, &item.Height) != nil {
 			http.Error(w, "device list unavailable", 503)
 			return
 		}
@@ -243,7 +246,8 @@ func (s service) redeemPairing(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s service) revokeDevice(w http.ResponseWriter, r *http.Request) {
-	if !s.requirePermission(w, r, manageDevices) {
+	user, ok := s.authorizedAccount(w, r, manageDevices)
+	if !ok {
 		return
 	}
 	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
@@ -251,14 +255,31 @@ func (s service) revokeDevice(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid device id", 400)
 		return
 	}
-	result, err := s.db.ExecContext(r.Context(), "UPDATE fleet_devices SET revoked=1,pair_hash=NULL,token_hash=NULL WHERE id=?", id)
+	ctx := r.Context()
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		http.Error(w, "device update failed", 503)
 		return
 	}
-	count, err := result.RowsAffected()
-	if err != nil || count == 0 {
+	defer tx.Rollback()
+	target := operationTarget{ID: id}
+	var revoked bool
+	err = tx.QueryRowContext(ctx, "SELECT name,revoked FROM fleet_devices WHERE id=?", id).Scan(&target.Name, &revoked)
+	if errors.Is(err, sql.ErrNoRows) {
 		http.Error(w, "device not found", 404)
+		return
+	}
+	if err == nil && !revoked {
+		_, err = tx.ExecContext(ctx, "UPDATE fleet_devices SET revoked=1,pair_hash=NULL,token_hash=NULL WHERE id=?", id)
+		if err == nil {
+			err = recordOperation(ctx, tx, user, opRevoke, operationDetails{Targets: []operationTarget{target}})
+		}
+	}
+	if err == nil {
+		err = tx.Commit()
+	}
+	if err != nil {
+		http.Error(w, "device update failed", 503)
 		return
 	}
 	w.WriteHeader(204)

@@ -35,10 +35,11 @@ class MainActivity : Activity() {
     private var finishedRevision: Long? = null
     private var foreground = false
     private data class PlaybackStatus(
-        val revision: Long, val state: String, val firstFrameAt: Long = 0, val digest: String = ""
+        val revision: Long, val state: String, val firstFrameAt: Long = 0, val digest: String = "", val stopId: Long = 0
     )
     private val journal by lazy { PlaybackJournal(applicationContext) }
     private var activeStore: ProgramStore? = null
+    private var readyPlan: SchedulePlan? = null
     @Volatile private var historyIssue = ""
     @Volatile private var playback = PlaybackStatus(0, "idle")
     private var rejectedRevision: Long? = null
@@ -119,7 +120,10 @@ class MainActivity : Activity() {
         frame.post(object : Runnable {
             override fun run() {
                 if (isDestroyed) return
-                if (playing?.valid() == false) showFallback("节目已到期")
+                val store = activeStore
+                val next = readyPlan?.current()
+                if (store != null && next != null) render(store, next)
+                else if (playing != null) showFallback("当前时段无节目")
                 frame.postDelayed(this, 500)
             }
         })
@@ -217,19 +221,24 @@ class MainActivity : Activity() {
         showFallback("等待节目")
         val store = ProgramStore(filesDir, address, token, deviceId)
         activeStore = store
+        readyPlan = null
         endHistory("interrupted", "player_restart")
         val metrics = resources.displayMetrics
         val width = metrics.widthPixels
         val height = metrics.heightPixels
         val appVersion = packageManager.getPackageInfo(packageName, 0).versionName.orEmpty()
-        var cached: Program? = null
+        var cached: SchedulePlan? = null
         var loaded = false
         polling = worker.scheduleWithFixedDelay({
             if (!loaded) {
                 cached = store.restore()
                 val restored = cached
                 runOnUiThread {
-                    if (generation == session && restored?.valid() == true) render(store, restored)
+                    if (generation == session) {
+                        readyPlan = restored
+                        restored?.current()?.let { render(store, it) }
+                        if (store.stopped != null) showFallback("终端已停播", help = "等待管理员恢复播放")
+                    }
                 }
                 loaded = true
             }
@@ -237,7 +246,7 @@ class MainActivity : Activity() {
             fun sendStatus() {
                 if (generation != session) return
                 val snapshot = playback
-                val local = cached?.takeIf { it.valid() }
+                val local = cached?.current()
                 val progress = store.transfer
                 val details = JSONObject()
                     .put("app_version", appVersion.take(64))
@@ -249,9 +258,11 @@ class MainActivity : Activity() {
                     .put("download_revision", progress.revision)
                     .put("download_bytes", progress.bytes).put("total_bytes", progress.total)
                     .put("verified_revision", local?.revision ?: 0)
+                    .put("cached_plan_revision", cached?.revision ?: 0)
                     .put("cache_expires_at", local?.expires?.toEpochMilli() ?: 0)
                     .put("first_frame_at", snapshot.firstFrameAt)
                     .put("playing_digest", snapshot.digest)
+                    .put("stop_id", snapshot.stopId)
                     .put("failure", failure.ifEmpty { if (snapshot.state == "failed") "render_failed" else historyIssue })
                 runCatching { store.report(snapshot.revision, snapshot.state, details) }
             }
@@ -267,6 +278,7 @@ class MainActivity : Activity() {
                 cached = null
                 runOnUiThread {
                     if (generation == session) {
+                        readyPlan = null
                         polling?.cancel(false)
                         prefs.edit().remove("token").remove("deviceId").apply()
                         applyDisplayRotation(0)
@@ -277,7 +289,21 @@ class MainActivity : Activity() {
                 return@scheduleWithFixedDelay
             } catch (_: Exception) {
                 failure = if (store.transfer.revision > (cached?.revision ?: 0)) "download_failed" else "sync_failed"
-                if (cached?.valid() == true) "连接异常，使用有效缓存" else "连接异常，正在重试"
+                if (cached != null) "连接异常，使用有效缓存" else "连接异常，正在重试"
+            }
+            val stop = store.stopped
+            if (stop != null) {
+                cached = null
+                val confirmed = if (store.persistedStop) stop.id else 0
+                runOnUiThread {
+                    if (generation == session) {
+                        readyPlan = null
+                        if (playback.stopId != confirmed || confirmed == 0L) {
+                            showFallback("终端已停播", help = "等待管理员恢复播放", stop = confirmed, reason = "device_stopped")
+                        }
+                        controls.status.text = if (confirmed > 0) "终端已停播" else "停播状态无法保存"
+                    }
+                }
             }
             sendStatus()
             if (generation == session) runCatching {
@@ -288,12 +314,14 @@ class MainActivity : Activity() {
                     if (ack.rejected.isNotEmpty()) historyIssue = "history_rejected"
                 }
             }
-            val program = cached
+            val plan = cached
             runOnUiThread {
-                if (generation != session) return@runOnUiThread
-                if (program?.valid() == true) render(store, program)
-                else if (playing != null) showFallback("节目已到期")
-                controls.status.text = if (playing == null) state else "$state · 版本 ${playing?.revision} · ${itemIndex + 1}/${playing?.items?.size}"
+                if (generation != session || stop != null) return@runOnUiThread
+                readyPlan = plan
+                val program = plan?.current()
+                if (program != null) render(store, program)
+                else if (playing != null) showFallback("当前时段无节目")
+                controls.status.text = state
             }
         }, 0, 5, TimeUnit.SECONDS)
     }
@@ -374,18 +402,19 @@ class MainActivity : Activity() {
             .onFailure { historyIssue = "history_storage_failed" }
     }
 
-    private fun showFallback(message: String, failedRevision: Long? = null, help: String = "新节目下发后将自动播放") {
+    private fun showFallback(message: String, failedRevision: Long? = null, help: String = "新节目下发后将自动播放",
+                             stop: Long = 0, reason: String = "player_reset") {
         frameSequence++
         if (playing != null) endHistory("interrupted", if (failedRevision != null) "render_failed"
-            else if (playing?.valid() == false) "expired" else "player_reset")
-        playback = if (failedRevision == null) PlaybackStatus(0, "idle")
-            else PlaybackStatus(failedRevision, "failed")
+            else if (playing?.valid() == false) "expired" else reason)
         playing = null
         player.stop()
         image.setImageDrawable(null)
         image.visibility = View.GONE
         view.visibility = View.GONE
         controls.showMessage(message, if (failedRevision == null) help else "请在管理端检查素材并重新发布节目")
+        playback = if (failedRevision == null) PlaybackStatus(0, "idle", stopId = stop)
+            else PlaybackStatus(failedRevision, "failed")
     }
 
     override fun onStart() {

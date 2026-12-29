@@ -3,6 +3,8 @@ import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from
 import BrandMark from './BrandMark.vue'
 import Icon from './Icon.vue'
 import LoginScreen from './LoginScreen.vue'
+import OperationLog from './OperationLog.vue'
+import DeviceSchedule from './DeviceSchedule.vue'
 import MediaThumb from './MediaThumb.vue'
 import EmptyState from './EmptyState.vue'
 import ListToolbar from './ListToolbar.vue'
@@ -127,12 +129,12 @@ const authBusy = ref(false)
 const authError = ref('')
 const navigation = [
   {key:'devices',label:'终端管理'}, {key:'assets',label:'素材管理'},
-  {key:'compose',label:'发布管理'}, {key:'users',label:'用户与权限'},
+  {key:'compose',label:'发布管理'}, {key:'users',label:'用户与权限'}, {key:'operations',label:'操作日志'},
 ] as const
 type Tab = typeof navigation[number]['key']
 const activeTab = ref<Tab>('compose')
 const visibleNavigation = computed(() => navigation.filter(tab =>
-  tab.key === 'users' ? canManage.value : tab.key === 'devices' ? canPublish.value : true))
+  tab.key === 'users' || tab.key === 'operations' ? canManage.value : tab.key === 'devices' ? canPublish.value : true))
 const pageTitle = computed(() => navigation.find(tab => tab.key === activeTab.value)?.label)
 const selectedDevice = computed(() => devices.value.find(item => item.id === monitorDevice.value))
 const showDevice = ref(false)
@@ -177,6 +179,8 @@ function closeDevice() {
 }
 type Device = {
   id: number; name: string; platform: string; state: string; target_revision: number
+  stop_id?: number
+  stop_confirmed?: boolean
   last_seen: number; program_id: number; program_name: string
   rotation: number; effective_width: number; effective_height: number
 }
@@ -194,6 +198,7 @@ const pairedDevices = computed(() => devices.value.filter(item => item.state ===
 const deviceFilters = [
   { value: '', label: '全部状态' }, { value: '在线', label: '在线' }, { value: '离线', label: '离线' },
   { value: '等待配对', label: '等待配对' }, { value: '配对码过期', label: '配对码过期' }, { value: '已吊销', label: '已吊销' },
+  { value: '停播待确认', label: '停播待确认' }, { value: '已停播', label: '已停播' },
 ]
 const deviceStats = computed(() => [
   { title: '全部终端', filter: '', icon: 'devices', count: devices.value.length },
@@ -202,7 +207,7 @@ const deviceStats = computed(() => [
   { title: '等待配对', filter: '等待配对', icon: 'pair', count: devices.value.filter(item => item.state === 'pending').length },
 ] as const)
 const deviceList = useList(() => devices.value, item => item.id,
-  (item, query, filter) => (!filter || deviceStatus(item) === filter) &&
+  (item, query, filter) => (!filter || deviceStatus(item) === filter || stopStatus(item) === filter) &&
     searchIncludes(query, item.name, item.platform, platformName(item), String(item.id), item.program_name),
   item => canManage.value && (item.state === 'paired' || item.state === 'pending'))
 function platformName(device: Device) {
@@ -213,6 +218,10 @@ function online(device: Device) {
 }
 function deviceStatus(device: Device) {
   return device.state === 'paired' ? online(device) ? '在线' : '离线' : deviceLabels[device.state]
+}
+function stopStatus(device: Device) {
+  if (!device.stop_id) return ''
+  return device.stop_confirmed ? '已停播' : '停播待确认'
 }
 function deviceDisplay(device: Device) {
   const { effective_width: width, effective_height: height } = device
@@ -310,7 +319,7 @@ type DraftEntry = { digest: string; name: string; mime: string; duration_seconds
 const drafts = ref<Draft[]>([])
 const draft = ref<Draft>()
 const assignedDevices = computed(() => devices.value.filter(item => item.program_id === draft.value?.id))
-const publishDevices = computed(() => assignedDevices.value.filter(item => item.state === 'paired'))
+const publishDevices = computed(() => assignedDevices.value.filter(item => item.state === 'paired' && !item.stop_id))
 const targetOptions = computed(() => pairedDevices.value.filter(item => item.program_id !== draft.value?.id))
 const pickedDevices = ref<number[]>([])
 const availablePickedTargets = computed(() => targetOptions.value.filter(item => !item.program_id && pickedDevices.value.includes(item.id)))
@@ -546,22 +555,26 @@ const programFilters = computed(() => [
   ...(canPublish.value ? [{ value: 'assigned', label: '有发布终端' }, { value: 'unassigned', label: '无发布终端' }] : []),
 ])
 const devicesByProgram = computed(() => {
-  const groups = new Map<number, number[]>()
+  const groups = new Map<number, Device[]>()
   for (const device of pairedDevices.value) {
     if (!device.program_id) continue
-    const ids = groups.get(device.program_id) || []
-    ids.push(device.id)
-    groups.set(device.program_id, ids)
+    const group = groups.get(device.program_id) || []
+    group.push(device)
+    groups.set(device.program_id, group)
   }
   return groups
 })
-function programTargets(id: number) { return devicesByProgram.value.get(id) || [] }
+function programDeviceCount(id: number) { return devicesByProgram.value.get(id)?.length ?? 0 }
+function programTargets(id: number) {
+  return (devicesByProgram.value.get(id) || []).filter(device => !device.stop_id).map(device => device.id)
+}
 const programList = useList(() => drafts.value, item => item.id,
   (item, query, filter) => searchIncludes(query, item.name) &&
-    (!filter || (filter === 'loop' ? item.loop : filter === 'once' ? !item.loop : (programTargets(item.id).length > 0) === (filter === 'assigned'))),
+    (!filter || (filter === 'loop' ? item.loop : filter === 'once' ? !item.loop : (programDeviceCount(item.id) > 0) === (filter === 'assigned'))),
   item => canPublish.value && programTargets(item.id).length > 0)
 const batchHours = ref(1)
-const batchFeedback = reactive<Record<Tab, { done: number; failures: string[] } | undefined>>({
+type BatchTab = Exclude<Tab, 'operations'>
+const batchFeedback = reactive<Record<BatchTab, { done: number; failures: string[] } | undefined>>({
   devices: undefined, assets: undefined, compose: undefined, users: undefined,
 })
 
@@ -582,7 +595,7 @@ async function refreshAssetLists() {
   if (assetSearchActive.value) await loadAssetCatalog()
 }
 
-async function batchAction<T>(tab: Tab, items: T[], name: (item: T) => string,
+async function batchAction<T>(tab: BatchTab, items: T[], name: (item: T) => string,
   action: (item: T) => Promise<void>, refresh: () => Promise<void>) {
   const who = account.value
   batchFeedback[tab] = undefined
@@ -642,13 +655,56 @@ const expires = ref('')
 type Details = {
   app_version: string; os_version: string; model: string; width: number; height: number;
   free_bytes: number; uptime_seconds: number; download_revision: number; download_bytes: number;
-  total_bytes: number; verified_revision: number; cache_expires_at: number; first_frame_at: number;
+  total_bytes: number; verified_revision: number; cached_plan_revision?: number; cache_expires_at: number; first_frame_at: number;
   failure: string;
 }
 type PlaybackEvent = {id: string; instance: string; revision: number; kind: string; occurred_at: number; reason: string}
 type Playing = {name: string; mime: string; url: string; started_at: number}
-const terminal = ref<{target_revision: number; revision?: number; state: string; fresh: boolean; received_at?: string; details?: Details; playing?: Playing; last_playing?: Playing}>()
-const playing = computed(() => selectedDevice.value?.state === 'revoked' ? undefined : terminal.value?.playing ?? terminal.value?.last_playing)
+const terminal = ref<{target_revision: number; revision?: number; state: string; fresh: boolean; received_at?: string; details?: Details; playing?: Playing; last_playing?: Playing; stop_id?: number; stop_confirmed?: boolean}>()
+const playing = computed(() => selectedDevice.value?.state === 'revoked' || terminal.value?.stop_confirmed
+  ? undefined : terminal.value?.playing ?? terminal.value?.last_playing)
+const resumePlan = ref<{device: Device; stopId: number; draft: Draft & {items: DraftEntry[]}}>()
+const resumeHours = ref(1)
+watch(monitorDevice, () => { resumePlan.value = undefined })
+
+function stopPlayback(device: Device) {
+  if (!window.confirm('停播「' + device.name + '」？终端联网并收到指令后会切换到保底画面。')) return
+  return run(async () => {
+    await postBatchItem('devices/' + device.id + '/stop')
+    resumePlan.value = undefined
+    await loadDevices()
+    await refreshTerminal()
+  })
+}
+
+function prepareResume(device: Device) {
+  const stopId = terminal.value?.stop_id
+  if (!stopId || !device.program_id) return
+  return run(async () => {
+    const response = await adminFetch('/api/v1/programs/' + device.program_id)
+    if (!response.ok) throw new Error('无法读取待恢复节目')
+    const saved = await response.json()
+    if (monitorDevice.value !== device.id || terminal.value?.stop_id !== stopId) return
+    resumeHours.value = 1
+    resumePlan.value = {device, stopId, draft: saved}
+  })
+}
+
+function resumePlayback() {
+  const plan = resumePlan.value
+  if (!plan || !plan.draft.items.length || monitorDevice.value !== plan.device.id ||
+      terminal.value?.stop_id !== plan.stopId ||
+      !Number.isInteger(resumeHours.value) || resumeHours.value < 1 || resumeHours.value > 168) return
+  return run(async () => {
+    const until = new Date(Date.now() + resumeHours.value * 3600000 - 5000).toISOString()
+    await request('devices/' + plan.device.id + '/resume', JSON.stringify({
+      stop_id:plan.stopId, program_id:plan.draft.id, version:plan.draft.version, valid_until:until,
+    }), 'application/json')
+    resumePlan.value = undefined
+    await loadDevices()
+    await refreshTerminal()
+  })
+}
 const playbackIssue = computed(() => {
   const status = terminal.value
   if (!status?.fresh || status.state !== 'failed') return ''
@@ -676,6 +732,7 @@ const reasons: Record<string,string> = {
   image_duration: '图片时长结束', media_end: '正常结束', player_closed: '播放器关闭', version_changed: '切换节目',
   new_playback: '开始新一轮播放', expired: '节目到期', render_failed: '渲染失败', first_frame_timeout: '终端等待素材首帧超时',
   player_restart: '应用重启', player_reset: '播放器重置',
+  device_stopped: '管理端停播',
   download_failed: '素材下载或校验失败', sync_failed: '查询节目失败',
   history_rejected: '服务端拒收部分播出记录', history_storage_failed: '本地记录写入失败',
 }
@@ -694,6 +751,7 @@ const states: Record<string,string> = {
 }
 const previewMessage = computed(() => {
   if (selectedDevice.value?.state === 'revoked') return '设备凭据已吊销，无法接收新的播放回报。'
+  if (terminal.value?.stop_confirmed) return '终端已切换到保底画面。'
   if (previewError.value) return playing.value?.mime === 'video/mp4' ? '视频缩略图暂不可用。' : '素材预览加载失败。'
   if (playing.value) return '正在加载素材预览…'
   if (terminalError.value) return '暂时无法读取终端状态。'
@@ -746,7 +804,9 @@ watch(account, () => {
   programList.reset()
   userList.reset()
   batchHours.value = 1
-  for (const tab of navigation) batchFeedback[tab.key] = undefined
+  for (const tab of navigation) {
+    if (tab.key !== 'operations') batchFeedback[tab.key] = undefined
+  }
   drafts.value = []
   if (account.value) { void loadLibrary(); void loadDevices(); void loadDrafts(); if (activeTab.value === "users") void loadUsers() }
 })
@@ -879,7 +939,7 @@ const publishHint = computed(() => {
   if (!program.value.length) return '添加素材后即可发布。'
   if (!draft.value || draftDirty.value) return '请先保存当前草稿。'
   if (!pairedDevices.value.length) return '配对终端后即可发布。'
-  if (!publishDevices.value.length) return '请添加至少一台已配对终端。'
+  if (!publishDevices.value.length) return '请选择可发布的终端。停播终端可在终端详情恢复播放。'
   if (!Number.isFinite(hours.value) || hours.value < 1 || hours.value > 168) return '有效期须为 1 到 168 小时。'
   return ''
 })
@@ -893,6 +953,7 @@ const pageDescriptions = {
   assets: '集中管理节目使用的图片和视频。',
   compose: '编排播放顺序，管理节目草稿与发布。',
   users: '管理后台账号，设置用户角色与访问权限。',
+  operations: '查询账号的节目投放、素材和终端操作。',
 }
 watch([activeTab, insideProgram, insideDevice], () => window.scrollTo(0, 0), { flush: 'post' })
 </script>
@@ -911,7 +972,7 @@ watch([activeTab, insideProgram, insideDevice], () => window.scrollTo(0, 0), { f
             :disabled="busy" @click="navigate(tab.key)"><Icon :name="tab.key" /><span>{{ tab.label }}</span></button>
         </template>
       </nav>
-      <a class="open-player" href="?view=player" target="_blank" rel="noopener" title="打开浏览器播放器" aria-label="打开浏览器播放器">
+      <a class="open-player" href="/player/" target="_blank" rel="noopener noreferrer" title="打开浏览器播放器" aria-label="打开浏览器播放器">
         <Icon name="player" /><span>浏览器播放器</span><Icon name="external" />
       </a>
     </aside>
@@ -928,7 +989,7 @@ watch([activeTab, insideProgram, insideDevice], () => window.scrollTo(0, 0), { f
         </div>
         <div class="mobile-brand"><BrandMark />公共数字标牌</div>
         <div class="account">
-          <a class="mobile-player" href="?view=player" target="_blank" rel="noopener" aria-label="打开浏览器播放器"><Icon name="player" /></a>
+          <a class="mobile-player" href="/player/" target="_blank" rel="noopener noreferrer" aria-label="打开浏览器播放器"><Icon name="player" /></a>
           <span class="user-initial" aria-hidden="true">{{ Array.from(account)[0]?.toUpperCase() }}</span>
           <div class="account-identity">
             <strong :title="account">{{ account }}</strong>
@@ -1073,7 +1134,7 @@ watch([activeTab, insideProgram, insideDevice], () => window.scrollTo(0, 0), { f
                     <th scope="row"><span class="row-title"><span class="row-icon"><Icon name="player" /></span>{{ item.name }}</span></th>
                     <td data-label="草稿版本"><span class="version">V{{ item.version }}</span></td>
                     <td data-label="播放方式"><span class="row-title"><Icon :name="item.loop ? 'loop' : 'player'" />{{ item.loop ? '循环播放' : '单次播放' }}</span></td>
-                    <td v-if="canPublish" data-label="发布终端">{{ programTargets(item.id).length ? programTargets(item.id).length + ' 台' : '未分配' }}</td>
+                    <td v-if="canPublish" data-label="发布终端">{{ programDeviceCount(item.id) ? programDeviceCount(item.id) + ' 台' : '未分配' }}</td>
                     <td class="date-cell" data-label="更新时间">{{ localTime(item.updated_at) }}</td>
                     <td class="row-action"><button class="link-button" :disabled="busy" :aria-label="'查看节目：' + item.name" @click="openDraft(item.id)">查看详情<Icon name="next" /></button></td>
                   </tr>
@@ -1170,7 +1231,7 @@ watch([activeTab, insideProgram, insideDevice], () => window.scrollTo(0, 0), { f
                     <tbody>
                       <tr v-for="device in assignedDevices" :key="device.id">
                         <th scope="row">{{ device.name }}<small class="muted">{{ deviceDisplay(device) }}</small>
-                          <small class="muted">{{ device.target_revision ? '目标版本 V' + device.target_revision : '待发布' }}</small>
+                          <small class="muted">{{ device.stop_id ? '停播锁定' : device.target_revision ? '目标版本 V' + device.target_revision : '待发布' }}</small>
                         </th>
                         <td><span class="status-chip" :class="{ 'is-positive': online(device), 'is-warning': device.state === 'pending' || device.state === 'expired' }">{{ deviceStatus(device) }}</span></td>
                         <td><button class="danger link-button" :disabled="busy" :aria-label="'移除终端：' + device.name"
@@ -1256,7 +1317,8 @@ watch([activeTab, insideProgram, insideDevice], () => window.scrollTo(0, 0), { f
                         </span>
                       </th>
                       <td data-label="平台">{{ platformName(device) }}</td>
-                      <td data-label="状态"><span class="status-chip" :class="{ 'is-positive': online(device), 'is-warning': device.state === 'pending' || device.state === 'expired' }">{{ deviceStatus(device) }}</span></td>
+                      <td data-label="状态"><span class="status-chip" :class="{ 'is-positive': online(device), 'is-warning': device.state === 'pending' || device.state === 'expired' }">{{ deviceStatus(device) }}</span>
+                        <small v-if="device.stop_id" class="row-note">{{ stopStatus(device) }}</small></td>
                       <td data-label="所属节目">{{ device.program_name || '—' }}</td>
                       <td data-label="目标版本">{{ device.target_revision || '—' }}</td>
                       <td data-label="最近在线" class="date-cell">{{ device.last_seen ? localTime(device.last_seen) : '—' }}</td>
@@ -1289,6 +1351,7 @@ watch([activeTab, insideProgram, insideDevice], () => window.scrollTo(0, 0), { f
                     <div><dt>所属节目</dt><dd>{{ selectedDevice?.program_name || '未分配' }}</dd></div>
                     <div><dt>方向和分辨率</dt><dd>{{ selectedDevice ? deviceDisplay(selectedDevice) : '—' }}</dd></div>
                     <div><dt>播出状态</dt><dd>{{ terminalError ? '读取失败' : !terminal?.received_at ? '暂无回报' : !terminal.fresh ? '回报已过期' : states[terminal.state] || '—' }}<span v-if="terminal?.fresh && terminal.revision"> · 版本 {{ terminal.revision }}</span></dd></div>
+                    <div v-if="terminal?.stop_id || selectedDevice?.stop_id"><dt>停播</dt><dd>{{ terminal?.stop_confirmed ? '终端已确认' : '等待终端确认' }}</dd></div>
                     <div v-if="terminal?.details"><dt>离线可播剩余</dt><dd>{{ Math.max(0, Math.floor((terminal.details.cache_expires_at - now) / 60000)) }} 分钟</dd></div>
                   </dl>
                   <form v-if="canManage && selectedDevice && selectedDevice.state !== 'revoked'" class="terminal-rotation"
@@ -1301,6 +1364,30 @@ watch([activeTab, insideProgram, insideDevice], () => window.scrollTo(0, 0), { f
                     <button type="submit" :disabled="busy || displayRotation === selectedDevice.rotation">保存</button>
                   </form>
                 </div>
+                <div v-if="canManage && selectedDevice?.state === 'paired'" class="batch-actions">
+                  <button v-if="!selectedDevice.stop_id && !terminal?.stop_id" class="danger" :disabled="busy"
+                    @click="stopPlayback(selectedDevice)">停播</button>
+                  <template v-else-if="terminal?.stop_id">
+                    <span v-if="!selectedDevice.program_id" class="muted">请先在发布管理分配节目</span>
+                    <button v-else :disabled="busy || Boolean(resumePlan)" @click="prepareResume(selectedDevice)">恢复播放</button>
+                  </template>
+                </div>
+                <form v-if="resumePlan" class="batch-picker target-picker" @submit.prevent="resumePlayback">
+                  <h3>恢复 {{ resumePlan.device.name }} 的节目</h3>
+                  <p>{{ resumePlan.draft.name }} · 草稿版本 {{ resumePlan.draft.version }} · {{ resumePlan.draft.loop ? '循环播放' : '播放一次' }}</p>
+                  <ol v-if="resumePlan.draft.items.length" class="checklist">
+                    <li v-for="(item, position) in resumePlan.draft.items" :key="position">
+                      <MediaThumb :item="item" />
+                      <span>{{ item.name || item.digest }} · {{ item.mime === 'video/mp4' ? '完整播放' : item.duration_seconds + ' 秒' }}</span>
+                    </li>
+                  </ol>
+                  <p v-else>请先为节目添加素材。</p>
+                  <div class="publish-fields">
+                    <label>发布有效期（小时）<input v-model.number="resumeHours" type="number" min="1" max="168" step="1" required :disabled="busy"></label>
+                    <button type="button" :disabled="busy" @click="resumePlan = undefined">取消</button>
+                    <button class="primary" type="submit" :disabled="busy || !resumePlan.draft.items.length">确认恢复并发布</button>
+                  </div>
+                </form>
                 <div class="preview-stage">
                   <div v-if="playing && !previewError" class="preview-screen" :aria-busy="!previewReady"
                     :class="{ 'quarter-turn': previewQuarterTurn }"
@@ -1320,7 +1407,7 @@ watch([activeTab, insideProgram, insideDevice], () => window.scrollTo(0, 0), { f
                 <details v-if="terminal?.received_at || terminal?.details" class="terminal-diagnostics">
                   <summary>更多参数</summary>
                   <dl class="details">
-                    <dt>目标版本</dt><dd>{{ terminal.target_revision || selectedDevice?.target_revision || '暂无' }}</dd>
+                    <dt>目标版本</dt><dd>{{ terminal.target_revision || '暂无' }}</dd>
                     <dt>最近回报</dt><dd>{{ terminal.received_at ? localTime(Date.parse(terminal.received_at)) : '—' }}</dd>
                     <template v-if="terminal.details">
                       <dt>设备</dt><dd>{{ terminal.details.model }}<span v-if="terminal.details.os_version"> · Android {{ terminal.details.os_version }}</span> · 应用 {{ terminal.details.app_version }}</dd>
@@ -1357,9 +1444,13 @@ watch([activeTab, insideProgram, insideDevice], () => window.scrollTo(0, 0), { f
                 </div>
               </section>
             </div>
+            <DeviceSchedule v-if="canPublish && selectedDevice?.state === 'paired'" :key="selectedDevice.id"
+              :device-id="selectedDevice.id" :programs="drafts" :request="adminFetch"
+              :fresh="terminal?.fresh" :cached-revision="terminal?.details?.cached_plan_revision" @published="loadDevices" />
           </div>
         </div>
-        <div v-else-if="canManage">
+        <OperationLog v-else-if="activeTab === 'operations' && canManage" :request="adminFetch" />
+        <div v-else-if="activeTab === 'users' && canManage">
           <section class="panel catalog" aria-labelledby="users-title">
             <ListToolbar title="用户列表" title-id="users-title" v-model:query="userList.query" v-model:filter="userList.filter" search-label="搜索用户名或角色"
               filter-label="筛选账号" :options="userFilters" :count="userList.rows.length" :selected="userList.selected.length"

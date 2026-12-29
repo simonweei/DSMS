@@ -61,7 +61,6 @@ internal class PlayerControls(context: Context, onSettings: () -> Unit) : Linear
     private val standby = ScrollView(context)
     private val bar = LinearLayout(context)
     private val settings = context.action("设置", primary = true)
-    private val hide = context.action("收起")
     val status = context.caption(14f, Color.WHITE)
 
     init {
@@ -87,17 +86,18 @@ internal class PlayerControls(context: Context, onSettings: () -> Unit) : Linear
             setBackgroundColor(0xe510172c.toInt())
             status.setPadding(0, 0, context.dp(10), 0)
             addView(status, LayoutParams(0, WRAP_CONTENT, 1f))
-            addView(hide, LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginEnd = context.dp(8) })
             addView(settings, WRAP_CONTENT, WRAP_CONTENT)
         }
         addView(bar, MATCH_PARENT, WRAP_CONTENT)
         settings.setOnClickListener { onSettings() }
-        hide.setOnClickListener { toggleBar(false) }
-        setOnClickListener { toggleBar(bar.visibility != VISIBLE) }
+        setOnLongClickListener {
+            onSettings()
+            true
+        }
     }
 
     fun showMessage(message: String, description: String) {
-        isClickable = false
+        isLongClickable = false
         isFocusable = false
         contentDescription = null
         background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(0xff242e58.toInt(), INK))
@@ -105,23 +105,17 @@ internal class PlayerControls(context: Context, onSettings: () -> Unit) : Linear
         hint.text = description
         standby.visibility = VISIBLE
         bar.visibility = VISIBLE
-        hide.visibility = GONE
     }
 
     fun showMedia() {
         if (standby.visibility == INVISIBLE) return
         setBackgroundColor(Color.TRANSPARENT)
         standby.visibility = INVISIBLE
-        hide.visibility = VISIBLE
-        isClickable = true
+        isLongClickable = true
         isFocusable = true
-        toggleBar(false)
-    }
-
-    private fun toggleBar(show: Boolean) {
-        bar.visibility = if (show) VISIBLE else GONE
-        contentDescription = if (show) "收起播放信息" else "显示播放信息和设置"
-        if (!isInTouchMode) (if (show) settings else this).requestFocus()
+        bar.visibility = GONE
+        contentDescription = "正在播放，长按打开设置"
+        if (!isInTouchMode) requestFocus()
     }
 }
 

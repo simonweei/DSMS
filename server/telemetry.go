@@ -9,28 +9,30 @@ import (
 )
 
 type deviceDetails struct {
-	AppVersion       string `json:"app_version"`
-	OSVersion        string `json:"os_version"`
-	Model            string `json:"model"`
-	Width            int    `json:"width"`
-	Height           int    `json:"height"`
-	FreeBytes        int64  `json:"free_bytes"`
-	UptimeSeconds    int64  `json:"uptime_seconds"`
-	DownloadRevision int64  `json:"download_revision"`
-	DownloadBytes    int64  `json:"download_bytes"`
-	TotalBytes       int64  `json:"total_bytes"`
-	VerifiedRevision int64  `json:"verified_revision"`
-	CacheExpiresAt   int64  `json:"cache_expires_at"`
-	FirstFrameAt     int64  `json:"first_frame_at"`
-	PlayingDigest    string `json:"playing_digest,omitempty"`
-	Failure          string `json:"failure"`
+	StopID             int64  `json:"stop_id,omitempty"`
+	AppVersion         string `json:"app_version"`
+	OSVersion          string `json:"os_version"`
+	Model              string `json:"model"`
+	Width              int    `json:"width"`
+	Height             int    `json:"height"`
+	FreeBytes          int64  `json:"free_bytes"`
+	UptimeSeconds      int64  `json:"uptime_seconds"`
+	DownloadRevision   int64  `json:"download_revision"`
+	DownloadBytes      int64  `json:"download_bytes"`
+	TotalBytes         int64  `json:"total_bytes"`
+	VerifiedRevision   int64  `json:"verified_revision"`
+	CachedPlanRevision int64  `json:"cached_plan_revision,omitempty"`
+	CacheExpiresAt     int64  `json:"cache_expires_at"`
+	FirstFrameAt       int64  `json:"first_frame_at"`
+	PlayingDigest      string `json:"playing_digest,omitempty"`
+	Failure            string `json:"failure"`
 }
 
 func (d deviceDetails) valid() bool {
-	return len(d.AppVersion) <= 64 && len(d.OSVersion) <= 64 && len(d.Model) <= 160 &&
+	return d.StopID >= 0 && len(d.AppVersion) <= 64 && len(d.OSVersion) <= 64 && len(d.Model) <= 160 &&
 		d.Width >= 0 && d.Height >= 0 && d.FreeBytes >= 0 && d.UptimeSeconds >= 0 &&
 		d.DownloadRevision >= 0 && d.DownloadBytes >= 0 && d.DownloadBytes <= d.TotalBytes &&
-		d.VerifiedRevision >= 0 && d.CacheExpiresAt >= 0 && d.FirstFrameAt >= 0 &&
+		d.VerifiedRevision >= 0 && d.CachedPlanRevision >= 0 && d.CacheExpiresAt >= 0 && d.FirstFrameAt >= 0 &&
 		len(d.Failure) <= 80 && (d.PlayingDigest == "" || mediaDigest.MatchString(d.PlayingDigest))
 }
 

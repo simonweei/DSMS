@@ -65,6 +65,8 @@ func draftID(r *http.Request) (int64, error) {
 
 func draftError(w http.ResponseWriter, err error) {
 	switch {
+	case errors.Is(err, errDeviceStopped):
+		http.Error(w, err.Error(), 409)
 	case errors.Is(err, errTargetConflict):
 		http.Error(w, "终端已被其他节目占用、尚未配对或已变更，请刷新后重试", 409)
 	case errors.Is(err, errDraftConflict):
@@ -234,7 +236,8 @@ func (s service) saveDraft(w http.ResponseWriter, r *http.Request, id int64) {
 }
 
 func (s service) publishDraft(w http.ResponseWriter, r *http.Request) {
-	if !s.requirePermission(w, r, publishPrograms) {
+	user, ok := s.authorizedAccount(w, r, publishPrograms)
+	if !ok {
 		return
 	}
 	id, err := draftID(r)
@@ -309,7 +312,10 @@ func (s service) publishDraft(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if err = tx.Commit(); err != nil {
+	if err = recordPublication(ctx, tx, user, opPublish, draft, entries, input.DeviceIDs, revisions, input.ValidUntil, 0); err == nil {
+		err = tx.Commit()
+	}
+	if err != nil {
 		draftError(w, err)
 		return
 	}

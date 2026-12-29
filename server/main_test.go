@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -13,6 +14,18 @@ import (
 	"testing"
 	"time"
 )
+
+func (s service) saveAsset(ctx context.Context, digest, mime, name string, body []byte, size int64) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err = writeAsset(ctx, tx, digest, mime, name, body, size); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
 
 func testRequest(t *testing.T, h http.Handler, method, path string, cookie *http.Cookie, token string, input any, want int) []byte {
 	t.Helper()

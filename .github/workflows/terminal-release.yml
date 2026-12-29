@@ -1,0 +1,139 @@
+name: Terminal release
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      android_variant: ${{ steps.android.outputs.variant }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Set terminal version
+        id: version
+        run: |
+          code=$((GITHUB_RUN_NUMBER + 11))
+          echo "SIGNAGE_TERMINAL_VERSION_CODE=$code" >> "$GITHUB_ENV"
+          echo "version=0.$code" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
+      - name: Verify server compatibility
+        working-directory: server
+        run: |
+          go test ./...
+          go vet ./...
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: dashboard/package-lock.json
+      - name: Build web applications
+        working-directory: dashboard
+        run: |
+          npm ci
+          npm run build
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@v6
+        with:
+          gradle-version: 9.7.1
+      - name: Install Android SDK
+        run: sdkmanager 'platforms;android-37.0' 'build-tools;36.0.0'
+      - name: Build and verify Android package
+        id: android
+        working-directory: players/android
+        env:
+          SIGNAGE_ANDROID_KEYSTORE_BASE64: ${{ secrets.SIGNAGE_ANDROID_KEYSTORE_BASE64 }}
+          SIGNAGE_ANDROID_STORE_PASSWORD: ${{ secrets.SIGNAGE_ANDROID_STORE_PASSWORD }}
+          SIGNAGE_ANDROID_KEY_ALIAS: ${{ secrets.SIGNAGE_ANDROID_KEY_ALIAS }}
+          SIGNAGE_ANDROID_KEY_PASSWORD: ${{ secrets.SIGNAGE_ANDROID_KEY_PASSWORD }}
+        run: |
+          if [[ -n "$SIGNAGE_ANDROID_KEYSTORE_BASE64" || -n "$SIGNAGE_ANDROID_STORE_PASSWORD" || -n "$SIGNAGE_ANDROID_KEY_ALIAS" || -n "$SIGNAGE_ANDROID_KEY_PASSWORD" ]]; then
+            : "${SIGNAGE_ANDROID_KEYSTORE_BASE64:?}" "${SIGNAGE_ANDROID_STORE_PASSWORD:?}" "${SIGNAGE_ANDROID_KEY_ALIAS:?}" "${SIGNAGE_ANDROID_KEY_PASSWORD:?}"
+            umask 077
+            SIGNAGE_ANDROID_KEYSTORE=$(mktemp "$RUNNER_TEMP/terminal-keystore.XXXXXX")
+            export SIGNAGE_ANDROID_KEYSTORE
+            trap 'rm -f "$SIGNAGE_ANDROID_KEYSTORE"' EXIT
+            printf '%s' "$SIGNAGE_ANDROID_KEYSTORE_BASE64" | base64 --decode > "$SIGNAGE_ANDROID_KEYSTORE"
+            unset SIGNAGE_ANDROID_KEYSTORE_BASE64
+            variant=release
+            gradle :app:assembleRelease
+          else
+            variant=debug
+            gradle :app:assembleDebug
+          fi
+          apk="app/build/outputs/apk/$variant/app-$variant.apk"
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify "$apk"
+          badging=$("$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$apk")
+          grep -F "versionCode='$SIGNAGE_TERMINAL_VERSION_CODE' versionName='0.$SIGNAGE_TERMINAL_VERSION_CODE'" <<< "$badging"
+          mkdir -p "$GITHUB_WORKSPACE/terminal-release"
+          cp "$apk" "$GITHUB_WORKSPACE/terminal-release/android-player.apk"
+          echo "variant=$variant" >> "$GITHUB_OUTPUT"
+      - name: Package synchronized release
+        env:
+          ANDROID_VARIANT: ${{ steps.android.outputs.variant }}
+        run: |
+          (cd dashboard/dist/player && zip -qr "$GITHUB_WORKSPACE/terminal-release/browser-player.zip" .)
+          cd terminal-release
+          apk="android-player.apk"
+          jq -n --arg version "0.$SIGNAGE_TERMINAL_VERSION_CODE" \
+            --argjson code "$SIGNAGE_TERMINAL_VERSION_CODE" --arg commit "$GITHUB_SHA" \
+            --arg variant "$ANDROID_VARIANT" --arg apk "$apk" \
+            --arg android_sha256 "$(sha256sum "$apk" | cut -d ' ' -f 1)" \
+            --arg browser_sha256 "$(sha256sum browser-player.zip | cut -d ' ' -f 1)" \
+            '{version: $version, version_code: $code, commit: $commit,
+              android: {file: $apk, variant: $variant, sha256: $android_sha256},
+              browser: {file: "browser-player.zip", sha256: $browser_sha256}}' > version.json
+      - uses: actions/upload-artifact@v6
+        with:
+          name: terminal-release
+          path: terminal-release/
+          if-no-files-found: error
+          overwrite: true
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: terminal-release
+          path: terminal-release
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.build.outputs.version }}
+          ANDROID_VARIANT: ${{ needs.build.outputs.android_variant }}
+        run: |
+          tag="terminal-v$VERSION"
+          notes="Android and browser players built from $GITHUB_SHA. See version.json for checksums."
+          prerelease=false
+          if [[ "$ANDROID_VARIANT" == debug ]]; then
+            prerelease=true
+            notes+=" The Android package uses a runner-generated debug key and is for testing."
+          fi
+          if draft=$(gh release view "$tag" --json isDraft --jq '.isDraft'); then
+            if [[ "$draft" == false ]]; then
+              exit 0
+            fi
+          else
+            gh release create "$tag" --draft --target "$GITHUB_SHA" --title "Terminal $VERSION"
+          fi
+          gh release upload "$tag" terminal-release/android-player.apk \
+            terminal-release/browser-player.zip terminal-release/version.json --clobber
+          gh release edit "$tag" --draft=false --latest=false --prerelease="$prerelease" --notes "$notes"

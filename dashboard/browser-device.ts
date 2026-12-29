@@ -1,7 +1,9 @@
 import { sha256 } from '@noble/hashes/sha2.js'
 
 export type Item = { sha256: string; mime: string; url: string; bytes: number; duration_seconds: number }
-export type Program = { revision: number; expires: number; loop: boolean; items: Item[] }
+export type Program = { revision: number; starts?: number; expires: number; loop: boolean; items: Item[] }
+export type Plan = { revision: number; programs: Program[] }
+export type Stop = { stop_id: number; revision_floor: number }
 export type Binding = { id: number; token: string; rotation?: number }
 export type PlayEvent = { id: string; instance: string; revision: number; kind: string; occurred_at: number; reason: string }
 
@@ -26,22 +28,38 @@ export async function forgetDevice(id: number) {
   for (const key of [bindingKey, planKey(id), queueKey(id), activeKey(id)]) localStorage.removeItem(key)
   if (persistentMedia) await caches.delete(cacheName(id))
 }
-export function readPlan(id: number): Program | undefined {
+export function readPlan(id: number): Plan | undefined {
   if (!persistentMedia) return undefined
-  const value = load<Program | null>(planKey(id), null)
-  return value && Number.isFinite(value.expires) && value.expires > Date.now() ? value : undefined
+  const value = load<Plan | Program | null>(planKey(id), null)
+  if (!value || !Number.isSafeInteger(value.revision)) return undefined
+  return 'programs' in value ? value : { revision: value.revision, programs: [value] }
+}
+export function currentProgram(plan: Plan | undefined, now = Date.now()) {
+  return plan?.programs.find(program => (program.starts ?? -Infinity) <= now && now < program.expires)
+}
+function planItems(plan: Plan | undefined) {
+  return plan?.programs.flatMap(program => program.items) ?? []
+}
+export function readStop(id: number): Stop | undefined {
+  const stop = load<Stop | null>(planKey(id), null)
+  return stop && Number.isSafeInteger(stop.stop_id) && stop.stop_id > 0 &&
+    Number.isSafeInteger(stop.revision_floor) && stop.revision_floor >= 0 ? stop : undefined
+}
+export function savePlan(id: number, plan: Plan | Stop) {
+  localStorage.setItem(planKey(id), JSON.stringify(plan))
 }
 export async function readMedia(id: number, item: Item): Promise<Blob | undefined> {
   if (!persistentMedia) return
   return (await (await caches.open(cacheName(id))).match(item.url))?.blob()
 }
 export class CredentialRejected extends Error {}
-export async function preparePlan(device: Binding, plan: Program, onProgress: () => void, signal: AbortSignal) {
+export async function preparePlan(device: Binding, plan: Plan, onProgress: () => void, signal: AbortSignal) {
   if (!persistentMedia) return
   const cache = await caches.open(cacheName(device.id))
   const oldPlan = readPlan(device.id)
-  const verified = new Set(oldPlan?.items.map(item => item.url))
-  for (const item of new Map(plan.items.map(item => [item.url,item])).values()) {
+  const verified = new Set(planItems(oldPlan).map(item => item.url))
+  const future = plan.programs.filter(program => program.expires > Date.now())
+  for (const item of new Map(future.flatMap(program => program.items).map(item => [item.url,item])).values()) {
     if (signal.aborted) throw signal.reason
     if (verified.has(item.url) && await cache.match(item.url)) continue
     const response = await fetch(item.url, {
@@ -72,13 +90,12 @@ export async function preparePlan(device: Binding, plan: Program, onProgress: ()
       throw new Error('素材缓存失败或校验失败')
     }
   }
-  if (Date.now() >= plan.expires || signal.aborted) throw new Error('节目已过期或连接已切换')
-  localStorage.setItem(planKey(device.id),JSON.stringify(plan))
+  if (signal.aborted) throw signal.reason
 }
-export async function pruneMedia(id: number, plan: Program) {
+export async function pruneMedia(id: number, plan: Plan) {
   if (!persistentMedia) return
   const cache = await caches.open(cacheName(id))
-  const keep = new Set(plan.items.map(item => new URL(item.url,location.origin).href))
+  const keep = new Set(planItems(plan).map(item => new URL(item.url,location.origin).href))
   for (const item of await cache.keys()) if (!keep.has(item.url)) await cache.delete(item)
 }
 

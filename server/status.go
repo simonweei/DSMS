@@ -57,6 +57,12 @@ func (s service) recordStatus(w http.ResponseWriter, r *http.Request) {
 	ON CONFLICT(device_id) DO UPDATE SET revision=excluded.revision,state=excluded.state,
 	received_at=excluded.received_at,details=excluded.details`,
 		deviceID, status.Revision, status.State, time.Now().UnixMilli(), string(details))
+	if err == nil && status.State == "idle" && status.Details != nil && status.Details.StopID > 0 {
+		_, err = tx.ExecContext(r.Context(), `
+			UPDATE device_stops SET confirmed_at=?
+			WHERE id=? AND device_id=? AND resumed_at IS NULL AND confirmed_at IS NULL`,
+			time.Now().UnixMilli(), status.Details.StopID, deviceID)
+	}
 	if err == nil && status.State == "displaying" && status.Details != nil &&
 		status.Details.PlayingDigest != "" && status.Details.FirstFrameAt > 0 {
 		_, err = tx.ExecContext(r.Context(), `
@@ -85,8 +91,8 @@ func (s service) readStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	var target int64
-	var revision, received sql.NullInt64
+	var target, stopID, stoppedBy int64
+	var revision, received, stopConfirmedAt sql.NullInt64
 	var state, details sql.NullString
 	var frameRevision, startedAt sql.NullInt64
 	var digest, name, mime sql.NullString
@@ -96,12 +102,14 @@ func (s service) readStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	err = s.db.QueryRowContext(r.Context(), `
-	SELECT COALESCE((SELECT max(revision) FROM device_releases WHERE device_id=d.id),0),
+	SELECT `+currentTargetSQL+`,
+	COALESCE(ds.id,0),COALESCE(ds.stopped_by,0),ds.confirmed_at,
 	s.revision,s.state,s.received_at,s.details,f.revision,f.started_at,f.digest,l.name,a.mime
 	FROM fleet_devices d LEFT JOIN fleet_status s ON s.device_id=d.id
+	LEFT JOIN device_stops ds ON ds.device_id=d.id AND ds.resumed_at IS NULL
 	LEFT JOIN fleet_last_frame f ON f.device_id=d.id AND d.revoked=0
 	LEFT JOIN assets a ON a.digest=f.digest LEFT JOIN asset_labels l ON l.digest=f.digest
-	WHERE d.id=?`, deviceID).Scan(&target, &revision, &state, &received, &details,
+	WHERE d.id=?`, deviceID).Scan(&target, &stopID, &stoppedBy, &stopConfirmedAt, &revision, &state, &received, &details,
 		&frameRevision, &startedAt, &digest, &name, &mime)
 	if errors.Is(err, sql.ErrNoRows) {
 		http.Error(w, "device not found", 404)
@@ -123,6 +131,11 @@ func (s service) readStatus(w http.ResponseWriter, r *http.Request) {
 	if details.Valid && json.Valid([]byte(details.String)) {
 		payload["details"] = json.RawMessage(details.String)
 		_ = json.Unmarshal([]byte(details.String), &detail)
+	}
+	if stopID != 0 {
+		payload["stop_id"] = stopID
+		payload["stopped_by"] = stoppedBy
+		payload["stop_confirmed"] = stopConfirmedAt.Valid
 	}
 	if digest.Valid {
 		key := "last_playing"

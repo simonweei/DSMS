@@ -1,4 +1,4 @@
-const shell = 'signage-player-shell-v3'
+const shell = 'signage-player-shell-v4'
 const base = new URL('./', self.location.href)
 const index = base.href
 const isAsset = url => url.origin === base.origin && url.pathname.startsWith(base.pathname + 'assets/')
@@ -26,8 +26,7 @@ self.addEventListener('activate', event => event.waitUntil(self.clients.claim())
 
 self.addEventListener('fetch', event => {
   const url = new URL(event.request.url)
-  if (event.request.mode === 'navigate' && url.origin === base.origin &&
-      url.pathname.startsWith(base.pathname) && url.searchParams.get('view') === 'player') {
+  if (event.request.mode === 'navigate' && url.origin === base.origin && url.pathname === base.pathname) {
     event.respondWith((async () => {
       try {
         const response = await fetch(event.request)

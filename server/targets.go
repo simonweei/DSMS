@@ -42,7 +42,8 @@ func claimTarget(ctx context.Context, tx *sql.Tx, programID, deviceID int64) err
 }
 
 func (s service) addTargets(w http.ResponseWriter, r *http.Request) {
-	if !s.requirePermission(w, r, publishPrograms) {
+	user, ok := s.authorizedAccount(w, r, publishPrograms)
+	if !ok {
 		return
 	}
 	id, err := draftID(r)
@@ -60,13 +61,32 @@ func (s service) addTargets(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback()
-	var existing int64
-	if err = tx.QueryRowContext(ctx, "SELECT id FROM program_drafts WHERE id=?", id).Scan(&existing); err != nil {
+	draft, _, err := readDraft(ctx, tx, id)
+	if err != nil {
 		draftError(w, err)
 		return
 	}
+	var added []int64
 	for _, deviceID := range input.DeviceIDs {
+		var assigned bool
+		if err = tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM program_targets WHERE device_id=? AND program_id=?)", deviceID, id).Scan(&assigned); err != nil {
+			draftError(w, err)
+			return
+		}
 		if err = claimTarget(ctx, tx, id, deviceID); err != nil {
+			draftError(w, err)
+			return
+		}
+		if !assigned {
+			added = append(added, deviceID)
+		}
+	}
+	if len(added) > 0 {
+		targets, err := operationTargets(ctx, tx, added, nil)
+		if err == nil {
+			err = recordOperation(ctx, tx, user, opAssign, operationDetails{Program: &draft, Targets: targets})
+		}
+		if err != nil {
 			draftError(w, err)
 			return
 		}
@@ -79,7 +99,8 @@ func (s service) addTargets(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s service) removeTarget(w http.ResponseWriter, r *http.Request) {
-	if !s.requirePermission(w, r, publishPrograms) {
+	user, ok := s.authorizedAccount(w, r, publishPrograms)
+	if !ok {
 		return
 	}
 	id, err := draftID(r)
@@ -88,7 +109,35 @@ func (s service) removeTarget(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid program target", 400)
 		return
 	}
-	if _, err = s.db.ExecContext(r.Context(), "DELETE FROM program_targets WHERE program_id=? AND device_id=?", id, deviceID); err != nil {
+	ctx := r.Context()
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		draftError(w, err)
+		return
+	}
+	defer tx.Rollback()
+	err = tx.QueryRowContext(ctx, "DELETE FROM program_targets WHERE program_id=? AND device_id=? RETURNING device_id", id, deviceID).Scan(&deviceID)
+	if errors.Is(err, sql.ErrNoRows) {
+		w.WriteHeader(204)
+		return
+	}
+	if err != nil {
+		draftError(w, err)
+		return
+	}
+	draft, _, err := readDraft(ctx, tx, id)
+	if err != nil {
+		draftError(w, err)
+		return
+	}
+	targets, err := operationTargets(ctx, tx, []int64{deviceID}, nil)
+	if err == nil {
+		err = recordOperation(ctx, tx, user, opUnassign, operationDetails{Program: &draft, Targets: targets})
+	}
+	if err == nil {
+		err = tx.Commit()
+	}
+	if err != nil {
 		draftError(w, err)
 		return
 	}
