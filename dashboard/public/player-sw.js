@@ -28,14 +28,19 @@ self.addEventListener('fetch', event => {
   const url = new URL(event.request.url)
   if (event.request.mode === 'navigate' && url.origin === base.origin && url.pathname === base.pathname) {
     event.respondWith((async () => {
+      const cached = await caches.match(index, { cacheName: shell }).catch(() => undefined)
+      const controller = new AbortController()
+      const timeout = cached && setTimeout(() => controller.abort(), 3000)
       try {
-        const response = await fetch(event.request)
+        const response = await fetch(event.request, { signal: controller.signal })
+        if (response.status >= 500 && cached) return cached
         if (response.ok) {
-          try { await saveShell(response.clone()) } catch { /* keep the last complete shell */ }
+          event.waitUntil(saveShell(response.clone()).catch(() => { /* keep the last complete shell */ }))
         }
         return response
       }
-      catch { return (await caches.match(index, { cacheName: shell })) || Response.error() }
+      catch { return cached || Response.error() }
+      finally { clearTimeout(timeout) }
     })())
   } else if (event.request.method === 'GET' && isAsset(url)) {
     event.respondWith((async () => {

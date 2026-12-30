@@ -17,9 +17,9 @@ go run .
 
 ## 终端版本发布
 
-每次推送 `main`，GitHub Actions 从同一个提交构建两个播放器。版本号为 `0.N`，其中 `N` 为该工作流的运行序号加 11。Android 使用 `N` 作为 `versionCode`，两个播放器都向管理端回报 `0.N`。重跑同一工作流保留版本号。
+每次推送 `main`，GitHub Actions 从同一个提交构建终端包。标准 Android 与浏览器版本为 `0.N`，其中 `N` 为该工作流的运行序号加 11。标准 Android 使用 `N` 作为 `versionCode`，两个播放器都向管理端回报 `0.N`。Android 兼容版使用其工程中独立的版本号。重跑同一工作流保留这些版本号。
 
-构建和检查通过后，工作流发布 `terminal-v0.N`。Release 提供 `android-player.apk`、解压后可作为 `SIGNAGE_PLAYER` 目录的 `browser-player.zip`，以及记录提交号、版本号、APK 类型和文件 SHA-256 的 `version.json`。如需配套的服务端和管理端，从同一个标签构建。将浏览器包部署到终端服务后，已打开的播放器需联网重新载入。
+构建和检查通过后，工作流发布 `terminal-v0.N`。Release 提供标准版 `android-player.apk`、兼容版测试包 `android-legacy-player-debug.apk`、Windows 和 Raspberry Pi 启动脚本包 `kiosk-launchers.zip`、解压后可作为 `SIGNAGE_PLAYER` 目录的 `browser-player.zip`，以及记录提交号、版本、APK 类型和文件 SHA-256 的 `version.json`。如需配套的服务端和管理端，从同一个标签构建。将浏览器包部署到终端服务后，已打开的播放器需联网重新载入。
 
 仓库未配置签名时会发布带调试 APK 的预发行版，签名由当前构建环境生成，仅供测试。持续覆盖安装需要使用与设备现有应用一致的签名，并选择更高的版本号。使用正式签名时，在仓库的 Actions Secrets 设置以下四项。全部设置后，工作流生成要求 HTTPS 的正式 APK。
 
@@ -29,6 +29,55 @@ go run .
 - `SIGNAGE_ANDROID_KEY_PASSWORD` 保存密钥密码
 
 工作流负责生成和发布。设备安装 APK 和 Web 部署由现场运维流程执行。
+
+兼容版发布资产使用该次运行环境生成的调试签名。替换现场测试包前需核对签名，签名不同时改用单独的测试设备，或先安排重新配对。
+
+## 首批终端部署
+
+使用固定、受信任的 HTTPS 终端入口。Android 配置服务根地址，Windows 和 Raspberry Pi 配置同一入口下的完整 `/player/` 地址。首次联网完成配对，等管理端确认首帧和缓存后再断网测试。浏览器安装页面缓存需要成功在线打开播放器，现场切换域名、浏览器配置目录或系统账户后要重新配对。验收步骤见[终端支持计划](terminal-support.md#首批验收)。
+
+### Android TV 与安卓盒子
+
+安装 APK，在电视应用列表打开 **Signage Player**，用遥控器完成配对。播放时长按遥控器确认键打开设置，选择「系统开机启动设置」。在系统的默认主屏幕应用中选择 **Signage Player**，然后重启验证。恢复原桌面时，在同一系统设置中选回原启动器。
+
+部分固件锁定默认主屏幕或上电后停在待机、锁屏或 HDMI 输入选择界面。现场须用支持切换主屏幕或提供指定应用自启的机型，并同时验证屏幕和盒子的上电行为。系统重启后需要输入锁屏凭据的设备须按现场运维策略解决解锁，才能验收为无人值守。 [Android 专用设备指南](https://developer.android.com/work/dpc/dedicated-devices/cookbook)
+
+### Android 4.4–7 兼容版
+
+兼容版工程位于 `players/android-legacy`，应用 ID 为 `local.signage.legacy`，最低 API 19，目标 API 25，按机型验收。使用与标准版相同的后台和一次性配对码，支持全屏图片及系统 MediaPlayer 可解码的 MP4。首批验收使用 H.264 Baseline 640×360 MP4。兼容版目前按系统画面方向全屏显示。
+
+在该工程用 JDK 21、Gradle 9.7.1 和 Android SDK 37 执行 `gradle :app:assembleDebug :app:lintDebug :app:assembleDebugAndroidTest`。测试 APK 为 `app/build/outputs/apk/debug/app-debug.apk`。安装前用 `apksigner verify --verbose --min-sdk-version 19` 核对 v1 签名。Windows 仓库路径含中文时可复制工程到英文临时路径编译。
+
+首次打开输入终端服务根地址和配对码，可勾选「开机后自动进入播放器」。播放中长按遥控器确认键或按菜单键进入设置。若固件限制开机广播，可按机型选择系统默认桌面或在现有桌面配置开机时打开 **Signage Player 兼容版**。兼容版的正式构建使用系统信任的 HTTPS；调试包也允许在隔离验收环境使用 HTTP。等待后台确认首帧和完整排期缓存后再测试离线。该机型验证结果见[旧版安卓样机](terminal-support.md#旧版安卓样机)。
+
+小米盒子 1S 的验收固件使用 Aerial Lite 桌面。选中兼容版磁贴，按遥控器菜单键，选择「开机时打开」。可在同一菜单选择「开机时不再打开」撤销。
+
+独立的配对验收 APK 仅用于测试。将两份同签名的调试 APK 安装到未配对的测试设备后，可执行以下命令驱动真实配对对话框，再正常打开播放器。
+
+~~~sh
+adb shell am instrument -w -e address '<测试服务根地址>' -e code '<一次性配对码>' local.signage.legacy.test/local.signage.legacy.PairingTest
+~~~
+
+### Windows 小主机
+
+在 Windows 11 的专用播放账户中安装 Chrome，将 [kiosk.ps1](../players/windows/kiosk.ps1) 放在固定目录。在允许执行该脚本的 Windows PowerShell 环境中，以播放账户运行以下命令注册登录任务。任务从该路径启动播放器，并复用该账户的 `%LOCALAPPDATA%\SignagePlayer\ChromeProfile`。浏览器退出后脚本等待五秒再启动。
+
+~~~powershell
+.\kiosk.ps1 -Install -PlayerUrl 'https://signage.example.com/player/'
+Start-ScheduledTask -TaskName "Signage Player ($env:USERNAME)"
+~~~
+
+按现场策略设置播放账户的开机自动登录、禁止睡眠及 BIOS／UEFI 来电自动上电。需要维护时，在任务计划程序中禁用该任务并结束运行实例，再关闭播放窗口。重新启用任务即可恢复，保留原账户及配置目录。
+
+### Raspberry Pi
+
+首批目标为 Raspberry Pi 4／5 和带 labwc 的 Raspberry Pi OS Desktop。启用桌面自动登录与常亮，确保 Chromium 和 `flock` 可用。将 [kiosk.sh](../players/raspberry-pi/kiosk.sh) 保存到播放账户的 `~/signage/kiosk.sh`，把下面一行追加到 `~/.config/labwc/autostart`：
+
+~~~sh
+sh "$HOME/signage/kiosk.sh" 'https://signage.example.com/player/' &
+~~~
+
+重新登录或重启。脚本使用固定的 `${XDG_DATA_HOME:-$HOME/.local/share}/signage-player/chromium`，无需等待网络即可启动 Chromium。维护时可移除上述自启行后退出桌面会话。Pi 来电启动后还需验证显示器自动恢复电源和正确的 HDMI 输入。 [Raspberry Pi 官方 Kiosk 指南](https://www.raspberrypi.com/tutorials/how-to-use-a-raspberry-pi-in-kiosk-mode/)
 
 ## 现有 WSL 服务
 

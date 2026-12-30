@@ -2,6 +2,10 @@ server/data/
 server/*.exe
 dashboard/node_modules/
 dashboard/dist/
+/dist/terminal-pilot/
+/players/android-legacy/.gradle/
+/players/android-legacy/**/build/
+/players/android-legacy/local.properties
 players/android/.gradle/
 players/android/**/build/
 players/android/local.properties

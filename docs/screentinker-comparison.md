@@ -2,6 +2,8 @@
 
 项目采用[完全自研方案](engineering.md)。当前功能以[本地开发与部署](development.md)和仓库代码为准。ScreenTinker 的能力来自公开指南和上游仓库，现场镜像与 APK 的能力以实测为准。
 
+终端支持清单、适配阶段和首批机型的验收要求见[终端支持计划](terminal-support.md)。
+
 试点先记录镜像摘要、客户端版本、机型和固件。[自研设计目标与验收标准](architecture.md)覆盖后续阶段。
 
 | 比较项 | ScreenTinker 上游 | 本项目当前能力 |

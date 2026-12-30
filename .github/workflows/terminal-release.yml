@@ -83,20 +83,40 @@ jobs:
           mkdir -p "$GITHUB_WORKSPACE/terminal-release"
           cp "$apk" "$GITHUB_WORKSPACE/terminal-release/android-player.apk"
           echo "variant=$variant" >> "$GITHUB_OUTPUT"
+      - name: Build and verify Android compatibility package
+        working-directory: players/android-legacy
+        run: |
+          gradle :app:assembleDebug :app:lintDebug
+          apk=app/build/outputs/apk/debug/app-debug.apk
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --min-sdk-version 19 "$apk"
+          badging=$("$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$apk")
+          grep -F "package: name='local.signage.legacy'" <<< "$badging"
+          grep -Fx "sdkVersion:'19'" <<< "$badging"
+          cp "$apk" "$GITHUB_WORKSPACE/terminal-release/android-legacy-player-debug.apk"
       - name: Package synchronized release
         env:
           ANDROID_VARIANT: ${{ steps.android.outputs.variant }}
         run: |
           (cd dashboard/dist/player && zip -qr "$GITHUB_WORKSPACE/terminal-release/browser-player.zip" .)
+          (cd players && zip -q "$GITHUB_WORKSPACE/terminal-release/kiosk-launchers.zip" windows/kiosk.ps1 raspberry-pi/kiosk.sh)
           cd terminal-release
           apk="android-player.apk"
+          legacy_apk="android-legacy-player-debug.apk"
+          legacy_badging=$("$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$legacy_apk")
+          legacy_version=$(sed -n "s/^package: .* versionName='\([^']*\)'.*/\1/p" <<< "$legacy_badging")
+          test -n "$legacy_version"
           jq -n --arg version "0.$SIGNAGE_TERMINAL_VERSION_CODE" \
             --argjson code "$SIGNAGE_TERMINAL_VERSION_CODE" --arg commit "$GITHUB_SHA" \
             --arg variant "$ANDROID_VARIANT" --arg apk "$apk" \
             --arg android_sha256 "$(sha256sum "$apk" | cut -d ' ' -f 1)" \
+            --arg legacy_apk "$legacy_apk" --arg legacy_version "$legacy_version" \
+            --arg legacy_sha256 "$(sha256sum "$legacy_apk" | cut -d ' ' -f 1)" \
+            --arg launchers_sha256 "$(sha256sum kiosk-launchers.zip | cut -d ' ' -f 1)" \
             --arg browser_sha256 "$(sha256sum browser-player.zip | cut -d ' ' -f 1)" \
             '{version: $version, version_code: $code, commit: $commit,
               android: {file: $apk, variant: $variant, sha256: $android_sha256},
+              android_legacy: {file: $legacy_apk, version: $legacy_version, variant: "debug", min_sdk: 19, sha256: $legacy_sha256},
+              kiosk_launchers: {file: "kiosk-launchers.zip", sha256: $launchers_sha256},
               browser: {file: "browser-player.zip", sha256: $browser_sha256}}' > version.json
       - uses: actions/upload-artifact@v6
         with:
@@ -123,7 +143,7 @@ jobs:
           ANDROID_VARIANT: ${{ needs.build.outputs.android_variant }}
         run: |
           tag="terminal-v$VERSION"
-          notes="Android and browser players built from $GITHUB_SHA. See version.json for checksums."
+          notes="Standard Android (API 26+), Android compatibility (API 19+) and browser players built from $GITHUB_SHA. The compatibility APK is a debug build. See version.json for checksums and the repository deployment guide for the Windows and Raspberry Pi launchers."
           prerelease=false
           if [[ "$ANDROID_VARIANT" == debug ]]; then
             prerelease=true
@@ -137,5 +157,6 @@ jobs:
             gh release create "$tag" --draft --target "$GITHUB_SHA" --title "Terminal $VERSION"
           fi
           gh release upload "$tag" terminal-release/android-player.apk \
+            terminal-release/android-legacy-player-debug.apk terminal-release/kiosk-launchers.zip \
             terminal-release/browser-player.zip terminal-release/version.json --clobber
           gh release edit "$tag" --draft=false --latest=false --prerelease="$prerelease" --notes "$notes"

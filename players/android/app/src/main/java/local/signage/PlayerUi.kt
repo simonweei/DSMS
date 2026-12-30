@@ -119,7 +119,7 @@ internal class PlayerControls(context: Context, onSettings: () -> Unit) : Linear
     }
 }
 
-internal class PairingDialog(context: Context, address: String) :
+internal class PairingDialog(context: Context, address: String, configureHome: (() -> Unit)?) :
     Dialog(context, android.R.style.Theme_Material_Light_Dialog_NoActionBar) {
     private val fields = LinearLayout(getContext()).apply {
         orientation = LinearLayout.VERTICAL
@@ -160,6 +160,11 @@ internal class PairingDialog(context: Context, address: String) :
                 LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { marginEnd = context.dp(12) })
             addView(connect, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
         })
+        if (configureHome != null) {
+            fields.addView(context.action("系统开机启动设置").apply {
+                setOnClickListener { configureHome() }
+            }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = context.dp(12) })
+        }
         setContentView(ScrollView(getContext()).apply { addView(fields, MATCH_PARENT, WRAP_CONTENT) })
         window?.apply {
             setBackgroundDrawable(context.rounded(Color.WHITE, 18))

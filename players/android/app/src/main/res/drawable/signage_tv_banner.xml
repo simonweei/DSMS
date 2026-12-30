@@ -1,0 +1,9 @@
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:width="160dp" android:height="90dp" android:gravity="center">
+        <shape>
+            <solid android:color="#10172C" />
+        </shape>
+    </item>
+    <item android:width="52dp" android:height="52dp" android:gravity="center"
+        android:drawable="@drawable/signage_mark" />
+</layer-list>

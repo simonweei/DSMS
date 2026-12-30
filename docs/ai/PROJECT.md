@@ -5,8 +5,10 @@
 ## 目标与范围
 面向公共场所的运营、复核及运维人员。先完成一台受管安卓设备配对、图片和 MP4 上传、审批发布、首帧回报及离线重启，再验证两屏不同排期、断网跨日、停播和恢复补传。暂缓分屏、网页、广告结算和系统级远控。
 
+终端扩展按[终端支持计划](../terminal-support.md)推进。首批适配 Android TV／安卓盒子、Windows 小主机和 Raspberry Pi，逐机型验证开机自启、断网播放和断电恢复。
+
 ## 技术与架构
-管理端和浏览器播放器使用 Vue 3、TypeScript 和 Vite。服务端使用 Go 1.25 的 net/http、database/sql 和 modernc.org/sqlite，SQLite 启用 WAL。图片和视频封面缓存在本地，提取 MP4 封面需要 FFmpeg。安卓播放器使用 Kotlin 和 Media3。Debian、Compose、Caddy 为规划中的部署方案。
+管理端和浏览器播放器使用 Vue 3、TypeScript 和 Vite。服务端使用 Go 1.25 的 net/http、database/sql 和 modernc.org/sqlite，SQLite 启用 WAL。图片和视频封面缓存在本地，提取 MP4 封面需要 FFmpeg。标准安卓播放器使用 Kotlin 和 Media3。兼容版为独立的 Java APK，使用系统 MediaPlayer 和相同设备协议，最低 Android 4.4。Debian、Compose、Caddy 为规划中的部署方案。
 
 当前播放器轮询逐屏版本化清单，取得节目后校验素材。管理端按账号角色授权，播放器使用独立配对凭据。停播锁优先于普通发布，终端持久化停播指令并回报，恢复时发布更高版本。
 
@@ -21,7 +23,8 @@
 | 构建管理端 | 在 dashboard 运行 npm run build | Vue 管理端和浏览器播放器 |
 | 启动前端开发服务 | 在 dashboard 运行 npm run dev 或 npm run dev:player | 管理端 /admin/ 代理到本机 8080，终端 /player/ 代理到本机 8090 |
 | 构建安卓调试包 | 在 players/android 运行 gradle :app:assembleDebug | JDK 21、Gradle 9.7.1、Android SDK 37 |
-| 同步生成终端版本 | 推送 main 触发 GitHub Actions | Android APK、浏览器播放器和版本清单，见[终端版本发布](../development.md#终端版本发布) |
+| 构建安卓兼容版和配对验收 APK | 在 players/android-legacy 运行 gradle :app:assembleDebug :app:lintDebug :app:assembleDebugAndroidTest | 应用 ID local.signage.legacy，JDK 21、Gradle 9.7.1、Android SDK 37 |
+| 同步生成终端版本 | 推送 main 触发 GitHub Actions | 两种 Android APK、浏览器播放器、启动脚本和版本清单，见[终端版本发布](../development.md#终端版本发布) |
 
 管理端新增页面遵循[界面规范](../dashboard-ui.md)，复用共用主题变量和组件样式。
 

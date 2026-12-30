@@ -1,12 +1,17 @@
 package local.signage
 
 import android.app.Activity
+import android.content.ActivityNotFoundException
+import android.content.ComponentName
+import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Canvas
 import android.net.Uri
 import android.os.Bundle
 import android.os.Build
 import android.os.SystemClock
+import android.provider.Settings
 import org.json.JSONObject
 import android.view.Gravity
 import android.view.View
@@ -14,6 +19,7 @@ import android.view.WindowInsets
 import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.ImageView
+import android.widget.Toast
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
@@ -139,7 +145,8 @@ class MainActivity : Activity() {
     }
 
     private fun editConnection() {
-        val dialog = PairingDialog(this, prefs.getString("url", "").orEmpty())
+        val configureHome = if (prefs.getLong("deviceId", 0) > 0) ::openHomeSettings else null
+        val dialog = PairingDialog(this, prefs.getString("url", "").orEmpty(), configureHome)
         with(dialog) {
             connect.setOnClickListener {
                 val address = runCatching { URI(url.text.toString().trim()) }.getOrNull()
@@ -176,6 +183,17 @@ class MainActivity : Activity() {
             }
         }
         dialog.show()
+    }
+
+    private fun openHomeSettings() {
+        val home = ComponentName(this, "$packageName.SignageHome")
+        packageManager.setComponentEnabledSetting(home, PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
+            PackageManager.DONT_KILL_APP)
+        try {
+            startActivity(Intent(Settings.ACTION_HOME_SETTINGS))
+        } catch (_: ActivityNotFoundException) {
+            Toast.makeText(this, "请在系统设置中选择默认主屏幕应用", Toast.LENGTH_LONG).show()
+        }
     }
 
     private fun pair(address: URI, code: String): Pair<Long, String> {
